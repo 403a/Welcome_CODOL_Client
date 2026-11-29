@@ -83,7 +83,7 @@ package {
         // 展开菜单沿用原版的 240 宽度，给滚动条、行首缩进和带空格的型号名留位。
         // 收起时的按钮宽度由工具栏锚点单独设置。
         selector.allowScrolling = true;
-        selector.scrollListHeight = 260;
+        selector.myScrollList.settings.itemPadding = 2;
         state.addChild(selector);
         controls.addChild(state);
         selector.addEventListener("evt_change", onWeaponSelectionChanged);
@@ -166,6 +166,10 @@ package {
         state.updatingOptions = true;
         try {
             selector.dataProvider = options;
+            // ComboBox 估算高度时使用全局间距。用已排好的各行计算视口和滚动范围。
+            var optionList:Object = selector.myScrollList;
+            selector.scrollListHeight = Math.min(260, optionList.getContentLength());
+            optionList.refreshVisuals();
             selector.selectedIndex = selectedIndex;
             selector.label = selected.label;
         } finally {

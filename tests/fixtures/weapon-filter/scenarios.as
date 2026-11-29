@@ -84,6 +84,20 @@ function checkHeaderLayout(page:Object):void {
     }
 }
 
+function checkOptionListLayout(page:Object):void {
+    var families:Array = [];
+    for (var model:int = 1; model <= 7; model++) {
+        families.push({id:40000 + model, baseID:0, type:"wea", name:"Model " + model});
+    }
+    // 加上“全部基础款”，7 项按 2 单位间距排到 257，8 项超过 260 的上限。
+    for each (var familyCount:int in [6, 7, 6]) {
+        page.uiCppSetItems(families.slice(0, familyCount), [], true);
+        var selector:Object = filterBox(page).selector;
+        var expectedHeight:int = familyCount == 6 ? 257 : 260;
+        requireState(selector.refreshedHeight == expectedHeight, "Unexpected refreshed height for " + familyCount + " families");
+    }
+}
+
 function localizedModel(identifier:int, localizationKey:String, displayName:String):Object {
     LocalizeUtil.translations[localizationKey] = displayName;
     return {id:identifier, baseID:0, type:"wea", name:localizationKey};
@@ -231,4 +245,6 @@ checkNaturalOrder(createPage(new MarketplaceView(), true));
 checkNaturalOrder(createPage(new LoadoutSelectionView(), false));
 checkHeaderLayout(createPage(new MarketplaceView(), true));
 checkHeaderLayout(createPage(new LoadoutSelectionView(), false));
+checkOptionListLayout(createPage(new MarketplaceView(), true));
+checkOptionListLayout(createPage(new LoadoutSelectionView(), false));
 trace("weapon filter scenarios passed");
