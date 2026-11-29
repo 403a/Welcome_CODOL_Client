@@ -4,9 +4,9 @@ from types import SimpleNamespace
 import struct
 import unittest
 from unittest.mock import Mock
-import zlib
 
 from codol_rebuild.adapters.game.v1649370.session import ui_movie
+from codol_rebuild.adapters.game.v1649370.movie_identity import compress_movie
 from codol_rebuild.adapters.game.v1649370.session.session_bridge import GameSessionBridge
 
 
@@ -20,7 +20,7 @@ class MovieReloadTests(unittest.TestCase):
         cls.original_compressed = zone[start:start + ui_movie.COMPRESSED_SIZE]
 
     def memory(self, movie):
-        compressed = self.original_compressed if movie == self.original else zlib.compress(movie, 9)
+        compressed = self.original_compressed if movie == self.original else compress_movie(movie)
         blocks = {0x1000: struct.pack('<4I', 0x2000, len(compressed), len(movie), 0x3000),
                   0x2000: ui_movie.RESOURCE_NAME, 0x3000: compressed}
         def read(address, length):

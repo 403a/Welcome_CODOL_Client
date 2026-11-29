@@ -4,7 +4,6 @@ import itertools
 import struct
 import sys
 import unittest
-import zlib
 
 from codol_rebuild.adapters.game.v1649370 import movie_identity
 from codol_rebuild.adapters.game.v1649370.chat import ui_chat
@@ -131,7 +130,7 @@ class ChatUITests(unittest.TestCase):
                            in enumerate(zip(self.original, self.patched))
                            if original_byte != patched_byte}
         self.assertTrue(changed_offsets <= covered_offsets)
-        self.assertLessEqual(len(zlib.compress(ui_movie.patch_movie(self.original), 9)),
+        self.assertLessEqual(len(movie_identity.compress_movie(ui_movie.patch_movie(self.original))),
                              movie_identity.COMPRESSED_SIZE)
         for method_name, (method, instructions) in self.after.items():
             self.assertEqual(method['limits'], self.before[method_name][0]['limits'])

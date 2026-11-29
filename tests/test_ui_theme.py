@@ -49,7 +49,7 @@ class ThemeTests(unittest.TestCase):
             tags.append((header >> 6, patched[cursor:cursor + length]))
             cursor += length
         self.assertEqual(cursor, len(patched))
-        self.assertEqual([kind for kind, _ in tags], [37, 34, 26, 1, 0])
+        self.assertEqual([kind for kind, _ in tags], [37, 34, 26, 82, 1, 0])
         text_definition, button_definition, placement = (entry[1] for entry in tags[:3])
         text_identifier, = struct.unpack_from('<H', text_definition)
         rectangle_bits = 5 + 4 * (text_definition[2] >> 3)

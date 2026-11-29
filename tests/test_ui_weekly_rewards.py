@@ -1,5 +1,6 @@
 """解析组合电影并独立执行大厅每周奖励展示分支，验证范围及资源契约。"""
-import sys,struct,zlib,unittest
+import sys,struct,unittest
+from codol_rebuild.adapters.game.v1649370.movie_identity import compress_movie
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'research'))
@@ -39,7 +40,7 @@ class WeeklyRewardTests(unittest.TestCase):
   original,_=board(self.raw)
   self.assertEqual(self.method['limits'],[6,15,*original['limits'][2:]])
   self.assertEqual(len(original['code']),len(self.method['code']))
-  self.assertLessEqual(len(zlib.compress(self.movie,9)),ui_movie.COMPRESSED_SIZE)
+  self.assertLessEqual(len(compress_movie(self.movie)),ui_movie.COMPRESSED_SIZE)
   offsets={r['offset'] for r in self.rows}
   for r in self.rows:
    self.assertFalse(r['op'].startswith('UNKNOWN'),r)

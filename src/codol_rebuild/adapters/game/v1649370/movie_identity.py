@@ -22,6 +22,27 @@ LOAD_RETURN_SITE = LOAD_SITE + len(LOAD_BYTES)
 LOAD_RETURN_BYTES = bytes.fromhex('8b0da0e97a0c')
 
 
+def movie_tag(tag_type: int, payload: bytes) -> bytes:
+    """按 Scaleform 的短、长标签约定封装主时间轴数据。"""
+    length = len(payload)
+    header = struct.pack('<H', tag_type << 6 | min(length, 63))
+    return header + (struct.pack('<I', length) if length >= 63 else b'') + payload
+
+
+def final_frame_replacements(tags: bytes) -> list:
+    """各组件共用首帧，文件长度和 ShowFrame 前的插入点分别只更新一次。"""
+    return [
+        (4, struct.pack('<I', RESOURCE_SIZE), struct.pack('<I', RESOURCE_SIZE + len(tags))),
+        (RESOURCE_SIZE - len(FINAL_FRAME), FINAL_FRAME, tags + FINAL_FRAME),
+    ]
+
+
+def compress_movie(movie: bytes) -> bytes:
+    """终版含基础款筛选的主电影用 memLevel=6 分块，压缩流能装入原 RawFile 缓冲。"""
+    compressor = zlib.compressobj(level=9, memLevel=6)
+    return compressor.compress(movie) + compressor.flush()
+
+
 def apply_rules(original: bytes, rules) -> bytes:
     """按原版坐标校验补丁；仅允许在最终 ShowFrame 前插入标签。"""
     if (len(original) != RESOURCE_SIZE
@@ -77,7 +98,7 @@ def build_resource_patch(read, header_address: int, rules) -> dict:
         replacement = compressed
     else:
         patched = apply_rules(original, rules)
-        replacement = zlib.compress(patched, 9)
+        replacement = compress_movie(patched)
     if len(replacement) > compressed_size:
         raise ValueError('主电影压缩资源超出原缓冲区')
     return {'header_address': header_address, 'header_before': header, 'already_applied': already_applied,

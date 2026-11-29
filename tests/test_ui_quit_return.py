@@ -1,6 +1,7 @@
 """验证退出页计时器清理可重复执行，且原版弹窗关闭导航完整保留。"""
 from pathlib import Path
-import struct,sys,unittest,zlib
+import struct,sys,unittest
+from codol_rebuild.adapters.game.v1649370.movie_identity import compress_movie
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'research'))
 from trace_matchmaking_debugline import Reader,abc_parse,disassemble
 from codol_rebuild.adapters.game.v1649370.session import ui_movie
@@ -65,5 +66,5 @@ class QuitReturnTests(unittest.TestCase):
   offsets={r['offset'] for r in self.rows}
   for r in self.rows:
    if r['instruction']=='iffalse':self.assertIn(r['args'][0],offsets)
-  self.assertLessEqual(len(zlib.compress(self.patched,9)),ui_movie.COMPRESSED_SIZE)
+  self.assertLessEqual(len(compress_movie(self.patched)),ui_movie.COMPRESSED_SIZE)
 if __name__=='__main__':unittest.main()

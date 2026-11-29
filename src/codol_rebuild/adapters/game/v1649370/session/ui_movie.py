@@ -26,14 +26,19 @@ from codol_rebuild.adapters.game.v1649370.movie_identity import (  # noqa: F401 
 def replacements() -> list:
     """汇总各适配模块的替换规则；规则提供者不反向依赖本模块，无循环依赖。"""
     from codol_rebuild.adapters.game.v1649370.accounts import player_name, purchase
-    from codol_rebuild.adapters.game.v1649370.frontend import sanitize, ui_navigation, ui_theme, ui_weekly_rewards
+    from codol_rebuild.adapters.game.v1649370.frontend import (
+        sanitize, ui_navigation, ui_theme, ui_weapon_filter, ui_weekly_rewards,
+    )
     from codol_rebuild.adapters.game.v1649370.rooms import room, room_member_menu
     from codol_rebuild.adapters.game.v1649370.chat import ui_chat
     from codol_rebuild.adapters.game.v1649370.matches import session_bridge, training_ui
 
+    filter_tag = movie_identity.movie_tag(
+        82, b'\x01\x00\x00\x00weaponFamilyFilter\x00' + ui_weapon_filter.build_filter_abc())
+    frame_rules = movie_identity.final_frame_replacements(ui_theme.watermark_tags() + filter_tag)
     return (list(ui_navigation.replacements()) + list(sanitize.replacements())
             + list(player_name.replacements()) + list(ui_theme.replacements())
-            + ui_theme.watermark_replacements()
+            + ui_weapon_filter.replacements() + frame_rules
             + list(ui_weekly_rewards.replacements())
             + list(purchase.replacements()) + list(room_member_menu.replacements())
             + list(ui_chat.replacements()) + list(room.replacements())
