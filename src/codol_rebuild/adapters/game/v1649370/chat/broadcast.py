@@ -1,16 +1,16 @@
 """1649370 大小喇叭桥：专用发送入口与原生成功、接收通知。
 
 SendLoudSpeaker 的 GFx 参数取法来自 0x7273B0；接管类型 0（大）和 1（小）。
-成功复用 0x7C4AB0(bool, error, type)，其 ret 12 清栈；接收沿
-0x72F563 的控制器 3 / cppOnMessageReceived(Object) 约定发布。
+成功复用 0x7C4AB0(bool, error, type)，其 ret 12 清栈；接收复用
+原版公共消息入口，按当前电影分派。
 所有进程访问均发生在主线程暂停点；网络结果由应用端口交接。
 """
 import struct
 from codol_rebuild.application.errors import OnlineError
 from codol_rebuild.application.broadcast.contracts import BroadcastPort
 from codol_rebuild.adapters.game.v1649370.chat.chat_message import (
-    CAPACITY, MESSAGE_READY, MESSAGE_OBJECT, FIELDS, MESSAGE_FIELDS,
-    CONTRACT as MESSAGE_CONTRACT, read_word, native_sender_id, build_message_dispatch,
+    CAPACITY, MESSAGE_READY, ARGUMENTS_OFFSET,
+    CONTRACT as MESSAGE_CONTRACT, read_word, native_sender_id, build_message_poll,
     encode_message as encode_chat_message,
 )
 
@@ -92,14 +92,14 @@ def build_adapter(entry, state):
     return_address = entry + len(instructions)
     emit('c20400')
 
-    poll_address = entry + len(instructions)
+    completion_poll = entry + len(instructions)
     emit('9c60 8bec')
-    traps[entry + len(instructions)] = 'poll'
+    traps[entry + len(instructions)] = 'completion_poll'
     emit('cc')
     emit('833d')
     word(state + SEND_COMPLETE)
     emit('00')
-    branch('0f84', 'message')
+    branch('0f84', 'completion_done')
     clear(SEND_COMPLETE)
     emit('ff35')
     word(state + SENT_SPEAKER_TYPE)
@@ -111,14 +111,17 @@ def build_adapter(entry, state):
     labels['completion_arguments'] = len(instructions)
     emit('51 50')
     call(0x7C4AB0)
-    labels['message'] = len(instructions)
-    emit('8be5 619d')
-    instructions.extend(build_message_dispatch(entry + len(instructions), state))
+    labels['completion_done'] = len(instructions)
+    emit('8be5 619d c3')
+    message_poll = entry + len(instructions)
+    message_code, message_trap = build_message_poll(message_poll, state)
+    instructions.extend(message_code)
+    traps[message_trap] = 'message_poll'
     for offset, target in branches:
         struct.pack_into('<i', instructions, offset, labels[target] - offset - 4)
     patch = b'\xe9' + struct.pack('<i', entry - SEND_HANDLER - 5) + b'\x90'
     return {'code': bytes(instructions), 'patch': patch, 'traps': traps,
-            'return': return_address, 'poll': poll_address}
+            'return': return_address, 'completion_poll': completion_poll, 'message_poll': message_poll}
 
 
 class BroadcastBridge:
@@ -142,21 +145,21 @@ class BroadcastBridge:
                         struct.pack('<I', int(self.port.available())))
 
     def install(self):
-        """验证固定版本 ABI 后安装专用入口，返回独立轮询桩。"""
+        """验证并安装专用入口，返回大厅发送确认与跨场景广播接收的独立调用地址。"""
         for address, expected in CONTRACT.items():
             if self.process.read(address, len(expected)) != expected:
                 raise ValueError(f'广播 ABI 不匹配：{address:#x}')
         self.state = self.process.allocate(CAPACITY + ERROR_MESSAGE_SIZE)
         entry = self.process.allocate(4096)
         self.plan = build_adapter(entry, self.state)
-        self._write(self.state, bytes(FIELDS))
+        self._write(self.state, bytes(ARGUMENTS_OFFSET))
         self._write(self.state + CAPACITY, b'\0')
         self._write(entry, self.plan['code'])
         self.process.executable(entry, 4096)
         self._write(SEND_HANDLER, self.plan['patch'])
         self._write(AVAILABILITY_SOURCE, struct.pack('<I', self.state + BROADCAST_AVAILABLE))
         self.traps = self.plan['traps']
-        return self.plan['poll']
+        return self.plan['completion_poll'], self.plan['message_poll']
 
     def _write(self, address, data):
         self.process.write(address, data)
@@ -179,13 +182,14 @@ class BroadcastBridge:
                         self._write(self.state + SENT_SPEAKER_TYPE,
                                     struct.pack('<I', NATIVE_SPEAKER_TYPES[request[1]]))
                         next_instruction = self.plan['return']
-            else:
+            elif self.traps[address] == 'message_poll':
                 message = self.port.poll_message() if self.player_id is not None else None
                 if message is not None:
                     sender_id = native_sender_id(self.process.read, message['senderId'], self.player_id)
                     encoded_message = encode_message(message, sender_id, self.state)
-                    self._write(self.state + MESSAGE_OBJECT, encoded_message[MESSAGE_OBJECT:])
+                    self._write(self.state + ARGUMENTS_OFFSET, encoded_message[ARGUMENTS_OFFSET:])
                     self._write(self.state + MESSAGE_READY, struct.pack('<I', 1))
+            else:
                 try:
                     confirmation = self.port.poll_sent()
                     if confirmation is not None:

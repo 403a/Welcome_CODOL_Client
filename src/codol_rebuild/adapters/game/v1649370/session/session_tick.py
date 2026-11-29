@@ -1,4 +1,4 @@
-"""1649370 公共前端帧调度：会话、事件分派及各原生业务发布顺序。"""
+"""1649370 帧调度：大厅业务，以及大厅和对局共用的实时消息交付。"""
 import struct
 from codol_rebuild.adapters.game.v1649370.rooms.room import READY_RECEIVE_ONLY, SETTINGS_READY_OFFSET
 from codol_rebuild.adapters.game.v1649370.native_state import (
@@ -6,7 +6,36 @@ from codol_rebuild.adapters.game.v1649370.native_state import (
 )
 
 
-def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=None, name_poll=None, broadcast_poll=None, chat_poll=None, inventory_polls=()):
+# 两种菜单分别由 0x5EE944 和 0x5EEA12 调用同一个电影更新函数。电影非空且
+# root.cppUpdate 返回后才到此 CALL；原函数 0xBEC840 无参数，仍在每帧调用一次。
+MOVIE_FRAME_CALL = 0x5EC81A
+MOVIE_FRAME_TARGET = 0xBEC840
+MOVIE_FRAME_ORIGINAL = bytes.fromhex('e821006000')
+
+
+def build_message_tick(entry, frame_counter, profile_ready, message_polls):
+    """在共用 UI 帧分派一次 WS 消息，然后让各聊天适配按原生就绪状态交付。"""
+    instructions = bytearray.fromhex('9c 60 8bec')  # 保存标志与通用寄存器，EBP 记录原栈。
+    instructions.extend(b'\x83\x3d' + struct.pack('<I', profile_ready) + b'\x01\x75\x00')
+    skip_unready = len(instructions) - 1
+    instructions.extend(b'\xff\x05' + struct.pack('<I', frame_counter))
+    instructions.extend(b'\x83\x3d' + struct.pack('<I', frame_counter) + b'\x06\x72\x00')
+    skip_between_polls = len(instructions) - 1
+    instructions.extend(b'\xc7\x05' + struct.pack('<II', frame_counter, 0))
+    dispatch_trap = entry + len(instructions)
+    instructions.append(0xCC)
+    instructions.extend(bytes.fromhex('83e4f0'))  # 保持子调用所需的栈对齐。
+    for poll_address in message_polls:
+        instructions.append(0xE8)
+        instructions.extend(struct.pack('<I', (poll_address - entry - len(instructions) - 4) & 0xffffffff))
+    for displacement in (skip_unready, skip_between_polls):
+        instructions[displacement] = len(instructions) - displacement - 1
+    instructions.extend(bytes.fromhex('8be5 61 9d e9'))
+    instructions.extend(struct.pack('<I', (MOVIE_FRAME_TARGET - entry - len(instructions) - 4) & 0xffffffff))
+    return bytes(instructions), dispatch_trap
+
+
+def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=None, name_poll=None, broadcast_completion_poll=None, inventory_polls=()):
     """包装既有前端帧；网络等待时立即返回，仅就绪结果进入原生回调。"""
     code, labels, refs, traps = bytearray(), {}, [], {}
     def emit(value): code.extend(bytes.fromhex(value))
@@ -28,9 +57,8 @@ def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=No
     for inventory_poll in inventory_polls:
         if inventory_poll is not None:
             emit('83e4f0'); call(inventory_poll); emit('8be5')
-    if broadcast_poll is not None:
-        # 独立于房间请求锁轮询；原生操作仍由游戏主线程执行。
-        emit('83e4f0'); call(broadcast_poll); emit('8be5')
+    if broadcast_completion_poll is not None:
+        emit('83e4f0'); call(broadcast_completion_poll); emit('8be5')
     if name_poll is not None:
         emit('83e4f0'); call(name_poll); emit('8be5')
     if 'settings_apply' in room_entries:
@@ -62,7 +90,7 @@ def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=No
         emit('83e4f0'); call(room_entries['settings_apply']); emit('8be5')
         trap('settings_applied')
         label('poll_command')
-    emit('833d'); word(state+POLL); emit('00'); branch('0f84', 'chat')
+    emit('833d'); word(state+POLL); emit('00'); branch('0f84', 'done')
     trap('poll')
     if list_publish is not None:
         emit('83e4f0'); call(list_publish); emit('8be5')
@@ -73,7 +101,7 @@ def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=No
         actions += [(5, 'joined'), (6, 'join_failed')]
     for value, target in actions:
         emit('83f8'+f'{value:02x}'); branch('0f84', target)
-    branch('e9', 'chat')
+    branch('e9', 'done')
     if 'join_complete' in room_entries:
         label('joined')
         emit('83e4f0'); call(room_entries['join_complete'])
@@ -101,9 +129,6 @@ def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=No
     emit('83e4f0 68'); word(state+UNDEFINED)
     emit('68'); word(state+MESSAGE); emit('6a00 6a64'); call(0x730280)
     label('completed'); trap('completed')
-    label('chat')
-    if chat_poll is not None:
-        emit('83e4f0'); call(chat_poll); emit('8be5')
     label('done')
     if 'match_evaluate' in room_entries:
         emit('833d'); word(ready); emit('01'); branch('0f85', 'return')

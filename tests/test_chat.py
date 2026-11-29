@@ -1,5 +1,6 @@
 """普通聊天回归：单次发送、频道隔离、自身成员核对及原生补丁边界。"""
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 import struct
 import unittest
@@ -13,7 +14,9 @@ from codol_rebuild.application.session.contracts import IdentityRecord
 from codol_rebuild.application.room.service import RoomSession
 from codol_rebuild.adapters.game.v1649370.chat import chat, chat_message
 from codol_rebuild.adapters.game.v1649370.rooms.room_session_bridge import RoomSessionBridge
-from codol_rebuild.adapters.game.v1649370.session.session_tick import build_tick
+from codol_rebuild.adapters.game.v1649370.session.session_tick import (
+    MOVIE_FRAME_CALL, MOVIE_FRAME_ORIGINAL, MOVIE_FRAME_TARGET, build_message_tick, build_tick,
+)
 
 
 def server_message(scope='lobby', room_id=None):
@@ -110,20 +113,20 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(bridge.displayed_room_id(), '10')
         port.confirmed_room_id.assert_not_called()
 
-    def test_native_fields_select_actual_channel_and_disable_speaker_decoration(self):
+    def test_native_arguments_match_realtime_room_message_and_server_time(self):
+        sender_id = 0xf712345689abcdef
+        sent_at = datetime.fromisoformat('2026-10-26T00:00:00+00:00')
         for scope, channel in (('lobby', 0), ('room', 3)):
             state = 0x21000000
-            data = chat_message.encode_message(server_message(scope, '10')['payload'], '12345', state, channel, -1)
-            fields = {}
+            data = chat_message.encode_message(server_message(scope, '10')['payload'], sender_id, state, channel, -1)
             def text(pointer):
                 return data[pointer - state:].split(b'\0')[0].decode('utf-8')
-            for field_index in range(6):
-                name, unused_first, unused_second, interface, kind, value = struct.unpack_from(
-                    '<IIIIII', data, chat_message.FIELDS + field_index * 36)
-                fields[text(name)] = text(value) if kind == 6 else value
-            self.assertEqual(fields['channelID'], channel)
-            self.assertEqual(fields['loudSpeakerType'], 0xFFFFFFFF)
-            self.assertEqual(fields['message'], '一起玩吗？')
+            values = struct.unpack_from('<QIQIIIqIIiII', data, chat_message.ARGUMENTS_OFFSET)
+            self.assertEqual((values[0], text(values[1]), values[2], text(values[3])),
+                             (sender_id, '中文玩家', sender_id, '中文玩家'))
+            self.assertEqual((text(values[4]), values[5], values[6], text(values[7])),
+                             ('一起玩吗？', channel, int(sent_at.timestamp()), sent_at.astimezone().strftime('%H:%M')))
+            self.assertEqual(values[8:], (1, -1, 0, 0))
 
     def test_dispatch_parameters_reuse_extracted_gfx_values(self):
         memory = bytearray(4096)
@@ -176,17 +179,44 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(sum(instruction.size for instruction in decoded), len(plan['code']))
         self.assertEqual(decoded[3].op_str, hex(chat.SEND_DISPATCH + 7))
         calls = [int(instruction.op_str, 16) for instruction in decoded if instruction.mnemonic == 'call']
-        self.assertEqual(calls, [0x72FD70, 0x436750, 0x730570, 0x436660])
+        self.assertEqual(calls, [chat_message.RECEIVE_MESSAGE])
 
-    def test_chat_poll_runs_after_room_events_and_native_completion(self):
-        entry, chat_poll = 0x20000000, 0x22000000
-        plan = build_tick(entry, 0x21000000, 0x23000000, 0x24000000,
-                          {'create_complete': 0x25000000, 'leave_complete': 0x25000100,
-                           'settings_apply': 0x25000200}, chat_poll=chat_poll)
-        decoded = list(capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32).disasm(plan['code'], entry))
-        call_address = next(instruction.address for instruction in decoded
-                            if instruction.mnemonic == 'call' and instruction.op_str == hex(chat_poll))
-        self.assertGreater(call_address, max(plan['traps']))
+    def test_common_movie_frame_dispatches_then_delivers_chat_and_broadcast(self):
+        frame_entry = 0x20000000
+        message_polls = (0x22000100, 0x22000200)
+        code, dispatch_trap = build_message_tick(frame_entry, 0x21000000, 0x21000004, message_polls)
+        disassembler = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+        instructions = list(disassembler.disasm(code, frame_entry))
+        self.assertEqual(sum(instruction.size for instruction in instructions), len(code))
+        self.assertEqual([instruction.address for instruction in instructions if instruction.mnemonic == 'int3'],
+                         [dispatch_trap])
+        message_calls = [instruction for instruction in instructions if instruction.mnemonic == 'call']
+        self.assertEqual([int(instruction.op_str, 16) for instruction in message_calls], list(message_polls))
+        self.assertLess(dispatch_trap, message_calls[0].address)
+        restore_stack = instructions[-4]
+        self.assertEqual((restore_stack.mnemonic, restore_stack.op_str), ('mov', 'esp, ebp'))
+        skips = [instruction for instruction in instructions if instruction.mnemonic in ('jne', 'jb')]
+        self.assertEqual([int(instruction.op_str, 16) for instruction in skips], [restore_stack.address] * 2)
+        self.assertEqual((instructions[-1].mnemonic, instructions[-1].op_str), ('jmp', hex(MOVIE_FRAME_TARGET)))
+
+        completion_poll = 0x22000300
+        lobby_tick = build_tick(frame_entry, 0x21000000, 0x23000000, 0x24000000,
+                                {'create_complete': 0x25000000, 'leave_complete': 0x25000100},
+                                broadcast_completion_poll=completion_poll)
+        lobby_calls = [int(instruction.op_str, 16) for instruction in disassembler.disasm(lobby_tick['code'], frame_entry)
+                       if instruction.mnemonic == 'call']
+        self.assertIn(completion_poll, lobby_calls)
+        self.assertTrue(set(message_polls).isdisjoint(lobby_calls))
+
+    def test_both_native_movies_reach_the_same_post_update_call(self):
+        native_image = pefile.PE(str(Path(__file__).resolve().parents[1] / 'bin/v1649370/codol1649370-offline.exe'))
+        image_base = native_image.OPTIONAL_HEADER.ImageBase
+        for call_address in (0x5EE944, 0x5EEA12):
+            native_call = native_image.get_data(call_address - image_base, 5)
+            self.assertEqual(native_call[0], 0xE8)
+            self.assertEqual(call_address + 5 + struct.unpack('<i', native_call[1:])[0], 0x5EC780)
+        self.assertEqual(native_image.get_data(MOVIE_FRAME_CALL - image_base, 5), MOVIE_FRAME_ORIGINAL)
+        self.assertEqual(MOVIE_FRAME_CALL + 5 + struct.unpack('<i', MOVIE_FRAME_ORIGINAL[1:])[0], MOVIE_FRAME_TARGET)
 
 
 if __name__ == '__main__':

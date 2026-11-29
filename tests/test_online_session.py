@@ -232,11 +232,18 @@ class OnlineSessionTests(unittest.TestCase):
         bridge.match_bridge = None
         bridge.supply_drop_bridge = Mock(traps={})
         bridge.session_traps = {0x2000: 'session_poll'}
+        bridge.message_dispatch_trap = 0x3000
         bridge.login_trap = None
         bridge.online_bridge = Mock()
         bridge.realtime_dispatcher = Mock()
         bridge.log = {}
         bridge.checkpoint = Mock()
+        with self.assertRaisesRegex(ValueError, '主线程'):
+            bridge.handle_exception(Mock(tid=2), 2147483651, 0x3000, {})
+        bridge.realtime_dispatcher.poll.assert_not_called()
+        self.assertTrue(bridge.handle_exception(Mock(tid=1), 2147483651, 0x3000, {}))
+        bridge.checkpoint.assert_not_called()
+        self.assertEqual(struct.unpack_from('<I', process.set_context.call_args.args[1], 184)[0], 0x3001)
         self.assertTrue(bridge.handle_exception(Mock(tid=1), 2147483651, 0x2000, {}))
         bridge.online_bridge.poll.assert_not_called()
         bridge.realtime_dispatcher.poll.assert_called_once()
@@ -249,13 +256,15 @@ class OnlineSessionTests(unittest.TestCase):
         bridge.match_bridge = None
         bridge.supply_drop_bridge = Mock(traps={})
         bridge.session_traps = {0x2000: 'session_poll'}
+        bridge.message_dispatch_trap = 0x3000
         bridge.login_trap = None
         bridge.realtime_dispatcher = Mock()
         bridge.log = {}
         bridge.multiplayer = Mock()
         bridge.checkpoint = Mock(side_effect=OnlineError('PROFILE_CONFLICT', '其他会话已修改档案'))
-        for frame in range(2):
+        for frame_number in range(2):
             self.assertTrue(bridge.handle_exception(Mock(tid=1), 0x80000003, 0x2000, {}))
+            self.assertTrue(bridge.handle_exception(Mock(tid=1), 0x80000003, 0x3000, {}))
         bridge.checkpoint.assert_called_once_with()
         bridge.multiplayer.notifications.message.assert_called_once_with('账号档案保存失败：其他会话已修改档案')
         self.assertEqual(bridge.log['profile_save_error'], '其他会话已修改档案')

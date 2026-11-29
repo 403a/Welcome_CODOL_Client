@@ -71,7 +71,7 @@ class ChatNativeTests(unittest.TestCase):
             for channel_id, scope in ((0, 'lobby'), (3, 'room')):
                 with self.subTest(scope=scope):
                     (workspace / 'message.bin').write_bytes(encode_message(
-                        server_message(scope, '10')['payload'], '12345', 0x21000000, channel_id, -1))
+                        server_message(scope, '10')['payload'], 0xf712345689abcdef, 0x21000000, channel_id, -1))
                     result = subprocess.run([str(executable), str(workspace / 'code.bin'), str(plan['poll']),
                                              str(workspace / 'message.bin'), '-1', str(channel_id)],
                                             capture_output=True, timeout=20)

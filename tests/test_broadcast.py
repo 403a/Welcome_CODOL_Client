@@ -1,5 +1,6 @@
 """大喇叭回归：发送方只由推送显示，分派隔离与固定版本 ABI。"""
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 import struct
 import threading
@@ -10,7 +11,7 @@ import capstone
 from codol_rebuild.application.broadcast.service import BroadcastSession
 from codol_rebuild.application.realtime.dispatch import EventInbox, RealtimeDispatcher
 from codol_rebuild.adapters.transport.http import HttpGateway
-from codol_rebuild.adapters.game.v1649370.chat import broadcast
+from codol_rebuild.adapters.game.v1649370.chat import broadcast, chat_message
 
 
 def server_message(speaker_type='large'):
@@ -123,26 +124,25 @@ class BroadcastTests(unittest.TestCase):
         transport.start.assert_not_called()
         transport.close.assert_not_called()
 
-    def test_native_object_fields_match_existing_chat_contract(self):
-        base = 0x21000000
-        data = broadcast.encode_message(server_message()['payload'], '12345', base)
-        fields = {}
-
-        def read_string(pointer):
-            return data[pointer-base:].split(b'\0')[0].decode('utf-8')
-
-        for field_index in range(len(broadcast.MESSAGE_FIELDS)):
-            key, unused_first, unused_second, interface, kind, value = struct.unpack_from(
-                '<IIIIII', data, broadcast.FIELDS + field_index * 36)
-            self.assertEqual(interface, 0)
-            fields[read_string(key)] = read_string(value) if kind == 6 else value
-        self.assertEqual(fields['channelID'], 0)
-        self.assertEqual(fields['loudSpeakerType'], 0)
-        self.assertEqual(fields['senderID'], '12345')
-        self.assertEqual(fields['senderName'], '中文玩家')
-        self.assertEqual(fields['message'], '一起玩吗？')
-        self.assertNotIn('selfSend', fields)  # 由原生接收逻辑依据真实 ID 判断。
-        self.assertNotIn('messageId', fields)
+    def test_both_speakers_use_original_global_receive_arguments(self):
+        state_address = 0x21000000
+        sender_id = 0x123456789ABCDEF0
+        for speaker_type, native_type in (('large', 0), ('small', 1)):
+            with self.subTest(speaker_type=speaker_type):
+                payload = server_message(speaker_type)['payload']
+                encoded = broadcast.encode_message(payload, sender_id, state_address)
+                (target_id, target_name, actual_sender, sender_name, text_pointer, channel,
+                 timestamp, formatted_time, is_new, speaker, is_system, is_investigator
+                 ) = chat_message.RECEIVE_ARGUMENTS.unpack_from(encoded, chat_message.ARGUMENTS_OFFSET)
+                self.assertEqual((target_id, actual_sender), (sender_id, sender_id))
+                self.assertEqual(target_name, sender_name)
+                self.assertEqual((channel, speaker, is_new, is_system, is_investigator),
+                                 (0, native_type, 1, 0, 0))
+                sent_at = datetime.fromisoformat(payload['sentAt'])
+                self.assertEqual(timestamp, int(sent_at.timestamp()))
+                for pointer, expected in ((sender_name, payload['senderName']), (text_pointer, payload['text']),
+                                          (formatted_time, sent_at.astimezone().strftime('%H:%M'))):
+                    self.assertEqual(encoded[pointer - state_address:].split(b'\0', 1)[0].decode(), expected)
 
     def test_send_parameters_support_both_speakers_and_leave_other_types_alone(self):
         memory = bytearray(4096)
@@ -223,7 +223,7 @@ class BroadcastTests(unittest.TestCase):
         targets = [int(instruction.op_str, 16) for instruction in decoded
                    if instruction.mnemonic == 'call']
         self.assertIn(0x7C4AB0, targets)
-        self.assertIn(0x730570, targets)
+        self.assertIn(chat_message.RECEIVE_MESSAGE, targets)
         self.assertNotIn(0x4AB2C0, targets)  # 不再提交原生旧在线请求。
 
 
