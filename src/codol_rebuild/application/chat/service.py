@@ -1,4 +1,4 @@
-"""大厅与房间聊天：WS 单次上行，服务端推送负责唯一展示。"""
+"""大厅、房间与队伍聊天：WS 单次上行，由推送触发展示。"""
 from uuid import uuid4
 from collections.abc import Callable
 from codol_rebuild.application.chat.contracts import MessageSender, MessageInbox
@@ -15,10 +15,12 @@ class ChatSession:
 
     def begin(self, text: str, scope: str, room_id: str | None) -> None:
         """提交普通聊天；不生成本地回显，也不等待 chat_result。"""
-        if scope not in ('lobby', 'room') or (scope == 'room' and (room_id is None or room_id != self._current_room())):
+        if scope not in ('lobby', 'room', 'team'):
             return
         payload = {'scope': scope, 'text': text}
-        if scope == 'room':
+        if scope != 'lobby':
+            if room_id is None or room_id != self._current_room():
+                return
             payload['roomId'] = room_id
         self._sender.send_message({'type': 'chat_send', 'requestId': str(uuid4()),
                                    'payload': payload})
@@ -31,7 +33,7 @@ class ChatSession:
         message = event['payload']
         if message['scope'] == 'lobby':
             return message
-        if (message['scope'] == 'room' and room_id is not None
+        if (message['scope'] in ('room', 'team') and room_id is not None
                 and message.get('roomId') == room_id == self._current_room()):
             return message
         return None

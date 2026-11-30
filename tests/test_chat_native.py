@@ -49,7 +49,7 @@ class ChatNativeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0,
                              (result.stdout + result.stderr).decode('mbcs', errors='replace'))
 
-    def test_lobby_and_room_render_without_speaker_completion(self):
+    def test_lobby_room_and_team_render_without_speaker_completion(self):
         compiler = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
         if not compiler.exists():
             self.skipTest('需要 Windows .NET Framework x86 编译器')
@@ -68,7 +68,7 @@ class ChatNativeTests(unittest.TestCase):
             build = subprocess.run([str(compiler), '/nologo', '/platform:x86', '/out:' + str(executable),
                                     str(project / 'client/tests/native/broadcast_fixture.cs')], capture_output=True, timeout=30)
             self.assertEqual(build.returncode, 0, build.stdout.decode('mbcs', errors='replace'))
-            for channel_id, scope in ((0, 'lobby'), (3, 'room')):
+            for channel_id, scope in ((0, 'lobby'), (3, 'room'), (5, 'team')):
                 with self.subTest(scope=scope):
                     (workspace / 'message.bin').write_bytes(encode_message(
                         server_message(scope, '10')['payload'], 0xf712345689abcdef, 0x21000000, channel_id, -1))

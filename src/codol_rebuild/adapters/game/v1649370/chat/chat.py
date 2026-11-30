@@ -1,4 +1,4 @@
-"""1649370 普通聊天桥：接管大厅/房间分派，保留原生输入及通知流程。"""
+"""1649370 普通聊天桥：大厅、房间和队伍共用原生输入及接收通知。"""
 import struct
 from codol_rebuild.application.chat.contracts import ChatPort
 from codol_rebuild.adapters.game.v1649370.chat.chat_message import (
@@ -10,7 +10,7 @@ SEND_DISPATCH = 0x726F2E
 # 原生提前返回分支与分派点使用相同栈布局，释放 GFx 临时对象后正常返回。
 # 日志尾部另有 28 字节参数栈，不能从分派点直接跳入其清理段。
 SEND_CLEANUP = 0x726FA4
-CHANNEL_SCOPES = {0: 'lobby', 3: 'room'}
+CHANNEL_SCOPES = {0: 'lobby', 3: 'room', 5: 'team'}
 NATIVE_CHANNELS = {scope: channel for channel, scope in CHANNEL_SCOPES.items()}
 CONTRACT = {
     **MESSAGE_CONTRACT,

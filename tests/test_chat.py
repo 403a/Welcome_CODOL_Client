@@ -34,14 +34,18 @@ class ChatTests(unittest.TestCase):
         session = ChatSession(sender, inbox, lambda: '10')
         session.begin('大厅', 'lobby', '10')
         session.begin('房间', 'room', '10')
+        session.begin('队伍', 'team', '10')
         frames = [call.args[0] for call in sender.send_message.call_args_list]
-        self.assertEqual([frame['type'] for frame in frames], ['chat_send'] * 2)
-        self.assertNotEqual(frames[0]['requestId'], frames[1]['requestId'])
+        self.assertEqual([frame['type'] for frame in frames], ['chat_send'] * 3)
+        self.assertEqual(len({frame['requestId'] for frame in frames}), 3)
         self.assertEqual(frames[0]['payload'], {'scope': 'lobby', 'text': '大厅'})
         self.assertEqual(frames[1]['payload'], {'scope': 'room', 'text': '房间', 'roomId': '10'})
+        self.assertEqual(frames[2]['payload'], {'scope': 'team', 'text': '队伍', 'roomId': '10'})
         self.assertIsNone(session.poll_message('10'))
         session.begin('房外', 'room', None)
-        self.assertEqual(sender.send_message.call_count, 2)
+        session.begin('房外', 'team', None)
+        session.begin('旧房间', 'team', '20')
+        self.assertEqual(sender.send_message.call_count, 3)
 
     def test_lobby_and_current_room_display_old_room_is_consumed_without_replay(self):
         inbox = EventInbox()
@@ -49,7 +53,9 @@ class ChatTests(unittest.TestCase):
         for scope, message_room, current_room, accepted in (
                 ('lobby', None, None, True), ('lobby', None, '20', True),
                 ('room', '10', '10', True), ('room', '10', '20', False),
-                ('room', '10', None, False), ('room', None, None, False)):
+                ('room', '10', None, False), ('room', None, None, False),
+                ('team', '10', '10', True), ('team', '10', '20', False),
+                ('team', '20', '20', False), ('team', '10', None, False)):
             with self.subTest(scope=scope, message_room=message_room, current_room=current_room):
                 event = server_message(scope, message_room)
                 inbox.receive(event)
@@ -116,7 +122,7 @@ class ChatTests(unittest.TestCase):
     def test_native_arguments_match_realtime_room_message_and_server_time(self):
         sender_id = 0xf712345689abcdef
         sent_at = datetime.fromisoformat('2026-10-26T00:00:00+00:00')
-        for scope, channel in (('lobby', 0), ('room', 3)):
+        for scope, channel in (('lobby', 0), ('room', 3), ('team', 5)):
             state = 0x21000000
             data = chat_message.encode_message(server_message(scope, '10')['payload'], sender_id, state, channel, -1)
             def text(pointer):
@@ -133,13 +139,14 @@ class ChatTests(unittest.TestCase):
         text_bytes = '聊天&lt;正文&gt;'.encode('utf-8') + b'\0'
         memory[0x500:0x500 + len(text_bytes)] = text_bytes
         read = lambda address, size: bytes(memory[address:address + size])
-        for channel, scope in ((0, 'lobby'), (3, 'room'), (5, None), (9, None)):
+        for channel, scope in ((0, 'lobby'), (3, 'room'), (5, 'team'), (9, None)):
             struct.pack_into('<II', memory, 0x110, channel, 0x500)
             self.assertEqual(chat.read_request(read, 0x100), ('聊天&lt;正文&gt;', scope) if scope else None)
 
     def test_send_uses_native_cleanup_and_preserves_unhandled_channel_fallback(self):
         for identity, request in ((None, ('正文', 'lobby')), ('pl_self', None),
-                                  ('pl_self', ('正文', 'lobby')), ('pl_self', ('正文', 'room'))):
+                                  ('pl_self', ('正文', 'lobby')), ('pl_self', ('正文', 'room')),
+                                  ('pl_self', ('正文', 'team'))):
             context = bytearray(256)
             struct.pack_into('<I', context, 196, 0x1000)
             process = Mock(main_thread_id=1, context=Mock(return_value=(100, context)))
