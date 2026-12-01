@@ -29,6 +29,7 @@ class GameSessionBridge:
         self.preview_caller_return = 0x5EBFF8
         self.login_trap = None
         self.session_traps = {}
+        self.message_dispatch_trap = None
         self.online_session = online_session
         self.online_bridge = None
         self.realtime_dispatcher = realtime_dispatcher
@@ -326,8 +327,9 @@ class GameSessionBridge:
             raise ValueError('离线UI helper代码回读不符')
         self.process.executable(lobby_entry, 4096)
         if self.multiplayer:
-            broadcast_poll = self.broadcast_bridge.install() if self.broadcast_bridge is not None else None
-            chat_poll = self.chat_bridge.install() if self.chat_bridge is not None else None
+            broadcast_completion_poll, broadcast_message_poll = (
+                self.broadcast_bridge.install() if self.broadcast_bridge is not None else (None, None))
+            chat_message_poll = self.chat_bridge.install() if self.chat_bridge is not None else None
             from codol_rebuild.adapters.game.v1649370.session.session_tick import build_tick
             from codol_rebuild.adapters.game.v1649370.session.online_session import OnlineSessionBridge
             from codol_rebuild.adapters.game.v1649370.native_state import checked_write
@@ -339,7 +341,7 @@ class GameSessionBridge:
             tick = self.process.allocate(4096)
             tick_plan = build_tick(tick, room_publication['state'], profile_data_address + 72,
                                    lobby_entry, room_publication['entries'], room_publication['list_publish'],
-                                   self.name_adapter.get('poll'), broadcast_poll=broadcast_poll, chat_poll=chat_poll,
+                                   self.name_adapter.get('poll'), broadcast_completion_poll=broadcast_completion_poll,
                                    inventory_polls=(self.purchase_adapter['poll'], self.supply_drop_bridge.poll_entry))
             if len(tick_plan['code']) > 4096:
                 raise ValueError('会话帧桥超出代码页')
@@ -347,6 +349,9 @@ class GameSessionBridge:
             self.process.executable(tick, 4096)
             self.session_traps = {address: phase for address, phase in tick_plan['traps'].items()
                                   if phase == 'session_poll'}
+            message_polls = tuple(poll_address for poll_address in (broadcast_message_poll, chat_message_poll)
+                                  if poll_address is not None)
+            self._install_message_frame(profile_data_address + 72, message_polls)
             self.multiplayer.register_frame_traps({address: phase for address, phase in tick_plan['traps'].items()
                                                   if phase != 'session_poll'})
             self.multiplayer.install_settings_detours()
@@ -364,6 +369,35 @@ class GameSessionBridge:
         self.record({'offline_menu_preview_installed': True, 'helper': hex(lobby_entry), 'helper_sha256': hashlib.sha256(code).hexdigest(), 'call_va': hex(plan['patch_va']), 'call_before': plan['patch_before'].hex(), 'call_after': plan['patch_after'].hex(), 'connecting_branch': {'va': '0x60c6f7', 'before': '7404', 'after': 'eb04'}, 'metadata': self.preview_metadata})
         (self.run_dir / 'offline-menu-preview-helper.bin').write_bytes(code)
         self.log['offline_menu_preview'] = True
+
+    def _install_message_frame(self, profile_ready, message_polls):
+        """将唯一的实时分派与消息展示挂在两种电影共用的主线程调用边。"""
+        from codol_rebuild.adapters.game.v1649370.native_state import checked_write
+        from codol_rebuild.adapters.game.v1649370.session.session_tick import (
+            MOVIE_FRAME_CALL, MOVIE_FRAME_ORIGINAL, build_message_tick,
+        )
+        if self.process.read(MOVIE_FRAME_CALL, len(MOVIE_FRAME_ORIGINAL)) != MOVIE_FRAME_ORIGINAL:
+            raise ValueError('聊天共用 UI 帧调用边不匹配')
+        frame_entry = self.process.allocate(4096)
+        frame_counter = self.process.allocate(4)
+        instructions, dispatch_trap = build_message_tick(frame_entry, frame_counter, profile_ready, message_polls)
+        checked_write(self.process, frame_counter, bytes(4))
+        checked_write(self.process, frame_entry, instructions)
+        self.process.executable(frame_entry, 4096)
+        self.message_dispatch_trap = dispatch_trap
+        checked_write(self.process, MOVIE_FRAME_CALL, b'\xe8' + struct.pack('<i', frame_entry - MOVIE_FRAME_CALL - 5))
+
+    def _poll_lobby_session(self, resume_address):
+        """在大厅帧保存角色档案，再推进原生开局或返房流程。"""
+        if 'profile_save_error' not in self.log:
+            try:
+                self.checkpoint()
+            except OnlineError as error:
+                self.log['profile_save_error'] = str(error)
+                self.multiplayer.notifications.message(f'账号档案保存失败：{error}')
+            except (OSError, ValueError) as error:
+                self.log['profile_sample_error'] = str(error)
+        return self.match_bridge.poll(resume_address) if self.match_bridge else resume_address
 
     def observe_state(self):
         pointer = struct.unpack('<I', self.process.read(layout.DW_DVAR, 4))[0]
@@ -395,8 +429,8 @@ class GameSessionBridge:
         self.process.write(plan['data_address'], plan['data_after'])
         if self.process.read(plan['data_address'], len(plan['data_after'])) != plan['data_after']:
             raise ValueError('大厅资源补丁回读失败')
-        self.process.write(plan['length_address'], plan['length_after'])
-        if self.process.read(plan['length_address'], 4) != plan['length_after']:
+        self.process.write(plan['length_address'], plan['sizes_after'])
+        if self.process.read(plan['length_address'], len(plan['sizes_after'])) != plan['sizes_after']:
             raise ValueError('大厅资源长度回读失败')
         return {'installed': True, 'header': hex(plan['header_address']), 'compressed_size': len(plan['data_after']), 'patched_sha256': plan['patched_sha256'], 'patched_methods': ['MatchMakingStripView.onGetPlayerWarGodData', 'SanitizeController.sanitize', 'WeaponLoadOutController.onSetLoadoutNameHandle', 'MarketController.handleRedeemChangeName', 'MarketController.onRedeemChangeNameComplete', 'PlayerObj.getObj']}
 
@@ -444,21 +478,16 @@ class GameSessionBridge:
         if code in (2147483651, 1073741855) and self.match_bridge and address in self.match_bridge.traps:
             self.match_bridge.handle(event, address)
             return True
-        if code in (2147483651, 1073741855) and address in self.session_traps:
+        if code in (2147483651, 1073741855) and (address in self.session_traps or address == self.message_dispatch_trap):
             if event.tid != self.process.main_thread_id:
                 raise ValueError('公共会话调度必须在主线程执行')
             thread, context = self.process.context(event.tid)
             try:
-                if 'profile_save_error' not in self.log:
-                    try:
-                        self.checkpoint()
-                    except OnlineError as error:
-                        self.log['profile_save_error'] = str(error)
-                        self.multiplayer.notifications.message(f'账号档案保存失败：{error}')
-                    except (OSError, ValueError) as error:
-                        self.log['profile_sample_error'] = str(error)
-                self.realtime_dispatcher.poll()
-                resume_address = self.match_bridge.poll(address+1) if self.match_bridge else address+1
+                resume_address = address + 1
+                if address == self.message_dispatch_trap:
+                    self.realtime_dispatcher.poll()
+                else:
+                    resume_address = self._poll_lobby_session(resume_address)
                 struct.pack_into('<I', context, 184, resume_address)
                 self.process.set_context(thread, context)
             finally:

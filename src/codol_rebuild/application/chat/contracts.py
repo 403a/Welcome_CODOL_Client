@@ -22,9 +22,9 @@ class ChatPort(Protocol):
     """原生适配提交用户命令及获取可展示的普通聊天。"""
 
     def begin(self, text: str, scope: str, room_id: str | None) -> None:
-        """发送一次；房间范围必须提供当前已确认的房间。"""
+        """发送一次，房间和队伍消息携带当前已确认的房间号。"""
         ...
 
     def poll_message(self, room_id: str | None) -> dict | None:
-        """房间消息只交给仍在对应房间的客户端。"""
+        """房间和队伍消息只交给仍在对应房间的客户端。"""
         ...

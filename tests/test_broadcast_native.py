@@ -32,9 +32,10 @@ class BroadcastNativeTests(unittest.TestCase):
             for native_type, speaker_type in enumerate(('large', 'small')):
                 with self.subTest(speaker_type=speaker_type):
                     (workspace/'message.bin').write_bytes(encode_message(
-                        server_message(speaker_type)['payload'], '12345', 0x21000000))
-                    result = subprocess.run([str(executable), str(workspace/'code.bin'), str(plan['poll']),
-                                             str(workspace/'message.bin'), str(native_type)],
+                        server_message(speaker_type)['payload'], 0xf712345689abcdef, 0x21000000))
+                    result = subprocess.run([str(executable), str(workspace/'code.bin'), str(plan['message_poll']),
+                                             str(workspace/'message.bin'), str(native_type), '0',
+                                             str(plan['completion_poll'])],
                                             capture_output=True, timeout=20)
                     self.assertEqual(result.returncode, 0,
                                      (result.stdout + result.stderr).decode('mbcs', errors='replace'))

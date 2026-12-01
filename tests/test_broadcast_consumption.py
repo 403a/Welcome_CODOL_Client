@@ -38,8 +38,9 @@ class BroadcastConsumptionTests(unittest.TestCase):
         self.bridge = broadcast.BroadcastBridge(self.process, self.port, self.profiles.apply_inventory)
         self.bridge.state = 0x21000000
         self.bridge.player_id = 'pl_sender'
-        self.poll_address = 0x20000000
-        self.bridge.traps = {self.poll_address: 'poll'}
+        self.completion_poll = 0x20000000
+        self.message_poll = 0x20000100
+        self.bridge.traps = {self.completion_poll: 'completion_poll', self.message_poll: 'message_poll'}
 
     @staticmethod
     def snapshot(revision, small_quantity, large_quantity):
@@ -50,8 +51,8 @@ class BroadcastConsumptionTests(unittest.TestCase):
     def confirmed(self, snapshot, speaker_type='large'):
         return {'messageId': 'broadcast_one', 'speakerType': speaker_type, 'inventory': snapshot}
 
-    def poll(self):
-        self.bridge.handle(Mock(tid=1), self.poll_address)
+    def poll(self, address):
+        self.bridge.handle(Mock(tid=1), address)
 
     def word(self, address):
         return struct.unpack('<I', self.memory.read(address, 4))[0]
@@ -73,7 +74,7 @@ class BroadcastConsumptionTests(unittest.TestCase):
         self.process.write = record_write
         for snapshot in (final_snapshot, final_snapshot, self.snapshot(2, 2, 2)):
             self.port.poll_sent.return_value = self.confirmed(snapshot)
-            self.poll()
+            self.poll(self.completion_poll)
         self.assertEqual(success_notifications, [(3, 1, 0)] * 3)
         self.assertEqual(self.word(self.small_slot + 4), 2)
         self.assertEqual(self.memory.read(self.large_slot, 12), bytes(12))
@@ -81,8 +82,9 @@ class BroadcastConsumptionTests(unittest.TestCase):
 
     def test_duplicate_received_messages_do_not_consume_a_speaker(self):
         self.port.poll_message.return_value = server_message('small')['payload']
-        self.poll()
-        self.poll()
+        self.poll(self.message_poll)
+        self.poll(self.message_poll)
+        self.port.poll_sent.assert_not_called()
         self.assertEqual(self.word(self.small_slot + 4), 2)
         self.assertEqual(self.result_field(broadcast.MESSAGE_READY), 1)
         self.assertEqual(self.result_field(broadcast.SEND_COMPLETE), 0)
@@ -91,7 +93,9 @@ class BroadcastConsumptionTests(unittest.TestCase):
     def test_small_confirmation_and_large_incoming_message_same_frame(self):
         self.port.poll_message.return_value = server_message('large')['payload']
         self.port.poll_sent.return_value = self.confirmed(self.snapshot(2, 1, 3), 'small')
-        self.poll()
+        self.poll(self.completion_poll)
+        self.port.poll_message.assert_not_called()
+        self.poll(self.message_poll)
         self.assertEqual(self.word(self.small_slot + 4), 1)
         self.assertEqual(self.word(self.large_slot + 4), 3)
         self.assertEqual(self.result_field(broadcast.MESSAGE_READY), 1)
@@ -103,7 +107,9 @@ class BroadcastConsumptionTests(unittest.TestCase):
         self.memory.word(self.bridge.state + broadcast.SENT_SPEAKER_TYPE, 1)
         self.port.poll_message.return_value = server_message('large')['payload']
         self.port.poll_sent.side_effect = OSError('喇叭数量不足')
-        self.poll()
+        self.poll(self.message_poll)
+        self.port.poll_sent.assert_not_called()
+        self.poll(self.completion_poll)
         self.assertEqual(self.result_field(broadcast.SEND_COMPLETE), 1)
         self.assertEqual(self.result_field(broadcast.SEND_SUCCESS), 0)
         self.assertEqual(self.result_field(broadcast.SENT_SPEAKER_TYPE), 1)
@@ -115,7 +121,7 @@ class BroadcastConsumptionTests(unittest.TestCase):
     def test_native_publication_failure_returns_error_without_advancing_revision(self):
         self.memory.write(self.pool - 16, bytes(16))
         self.port.poll_sent.return_value = self.confirmed(self.snapshot(2, 2, 2))
-        self.poll()
+        self.poll(self.completion_poll)
         self.assertEqual(self.word(self.large_slot + 4), 3)
         self.assertEqual(self.profiles._confirmed_inventory['revision'], 1)
         self.assertEqual(self.result_field(broadcast.SEND_SUCCESS), 0)

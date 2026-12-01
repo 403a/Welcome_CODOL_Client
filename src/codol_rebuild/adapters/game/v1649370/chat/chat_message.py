@@ -1,17 +1,22 @@
-"""1649370 聊天展示：大小喇叭与普通消息共用的原生字段、身份及 GFx 通知。"""
+"""1649370 聊天接收：把已确认的聊天和广播交给原版消息构造与场景分派。"""
 import hashlib
 import struct
 from datetime import datetime
 
 CAPACITY = 65536
-MESSAGE_READY, MESSAGE_OBJECT, FIELDS = 4, 32, 64
-MESSAGE_FIELDS = ('channelID', 'senderID', 'senderName', 'message',
-                  'formatedTime', 'loudSpeakerType')
+MESSAGE_READY = 4
+# 前 20 字节与广播发送确认共用；其后按原版 0x72F090 的 cdecl 参数顺序排列。
+ARGUMENTS_OFFSET = 20
+RECEIVE_ARGUMENTS = struct.Struct('<QIQIIIqIIiII')
+RECEIVE_MESSAGE = 0x72F090
+CHAT_VIEW_READY = 0x842556F
 CONTRACT = {
-    0x72FD70: bytes.fromhex('558beca198bb770c53'),
-    0x436750: bytes.fromhex('558bec518bc1'),
-    0x436660: bytes.fromhex('568bf18b460c'),
-    0x730570: bytes.fromhex('558bec83e4f883ec50'),
+    RECEIVE_MESSAGE: bytes.fromhex('558bec83ec50535683ceff33db'),
+    # FetchReservedChatMessageAll 置位；接收入口先查此位，再取当前电影。
+    0x727E48: bytes.fromhex('c6056f55420801'),
+    0x72F0AE: bytes.fromhex('381d6f5542080f84e2040000a198bb770c'),
+    # 原版按 menuType 选择大厅/对局控制器，再调用 cppOnMessageReceived。
+    0x72F563: bytes.fromhex('681c60dd008d7803e800100000'),
     0xDD601C: b'cppOnMessageReceived\0',
     0xB9A0F0: bytes.fromhex('8d81d8000000c3'),
 }
@@ -23,108 +28,59 @@ def read_word(read, address):
 
 
 def native_sender_id(read, sender_id, local_player_id):
-    """本人复用 GetPlayerID 的实际来源，其他玩家沿现有房间的显示 ID 映射。"""
+    """本人沿用原生玩家编号，其他玩家沿用房间成员的显示编号映射。"""
     if sender_id == local_player_id:
         identity_object = read_word(read, 0x84ABB08) or read_word(read, 0x84ABB14)
-        # GetPlayerID 在两指针均为空时返回十进制字符串 0。
-        identity_number = struct.unpack('<Q', read(identity_object + 0xF8, 8))[0] if identity_object else 0
-    else:
-        identity_number = int.from_bytes(hashlib.sha256(sender_id.encode('utf-8')).digest()[:8], 'little') or 1
-    return str(identity_number)
+        return struct.unpack('<Q', read(identity_object + 0xF8, 8))[0] if identity_object else 0
+    return int.from_bytes(hashlib.sha256(sender_id.encode('utf-8')).digest()[:8], 'little') or 1
 
 
 def encode_message(message, sender_id, state, channel_id, speaker_type):
-    """转换原生既有字段；服务端消息 ID 不伪装成原生玩家 ID。"""
-    time_text = datetime.fromisoformat(message['sentAt']).astimezone().strftime('%H:%M')
-    values = (channel_id, sender_id, message['senderName'], message['text'],
-              time_text, speaker_type)
-    data = bytearray(FIELDS + len(MESSAGE_FIELDS) * 36)
-    struct.pack_into('<II', data, MESSAGE_OBJECT, 0xFFFFFFFF, 0xFFFFFFFF)
+    """准备实时通知参数。时间取自服务端，目标身份沿用原版普通频道和喇叭的发送者。"""
+    sent_at = datetime.fromisoformat(message['sentAt'])
+    message_buffer = bytearray(ARGUMENTS_OFFSET + RECEIVE_ARGUMENTS.size)
 
     def append_string(text):
         if '\0' in text:
-            raise ValueError('原生 GFx 字符串不能包含空字符')
-        pointer = state + len(data)
-        data.extend(text.encode('utf-8') + b'\0')
-        return pointer
+            raise ValueError('原生聊天字符串不能包含空字符')
+        string_address = state + len(message_buffer)
+        message_buffer.extend(text.encode('utf-8') + b'\0')
+        return string_address
 
-    for field_index, (field_name, value) in enumerate(zip(MESSAGE_FIELDS, values)):
-        field_pointer = append_string(field_name)
-        value_kind = 6 if isinstance(value, str) else 3
-        payload = append_string(value) if value_kind == 6 else value & 0xFFFFFFFF
-        struct.pack_into('<IIIIII', data, FIELDS + field_index * 36,
-                         field_pointer, 0xFFFFFFFF, 0xFFFFFFFF, 0, value_kind, payload)
-    if len(data) > CAPACITY:
+    name_pointer = append_string(message['senderName'])
+    message_pointer = append_string(message['text'])
+    time_pointer = append_string(sent_at.astimezone().strftime('%H:%M'))
+    if len(message_buffer) > CAPACITY:
         raise ValueError('聊天内容超过原生发布缓冲区')
-    struct.pack_into('<I', data, MESSAGE_READY, 1)
-    return bytes(data)
+    # targetID/name、senderID/name、正文、频道、时间戳/显示时间、新消息、
+    # 喇叭类型、系统消息和侦探身份。普通房间与喇叭原生调用方均传相同的两组身份。
+    RECEIVE_ARGUMENTS.pack_into(message_buffer, ARGUMENTS_OFFSET, sender_id, name_pointer,
+                                sender_id, name_pointer, message_pointer, channel_id,
+                                int(sent_at.timestamp()), time_pointer, 1, speaker_type, 0, 0)
+    struct.pack_into('<I', message_buffer, MESSAGE_READY, 1)
+    return bytes(message_buffer)
 
 
-def build_message_dispatch(entry, state):
-    """构造并发布原生聊天对象，复用控制器接收及历史记录流程。"""
-    instructions = bytearray()
-    labels, branches = {}, []
-
-    def emit(hexadecimal):
-        instructions.extend(bytes.fromhex(hexadecimal))
-
-    def word(number):
-        instructions.extend(struct.pack('<I', number & 0xFFFFFFFF))
-
-    def call(address):
-        emit('e8')
-        word(address - entry - len(instructions) - 4)
-
-    def branch(opcode, name):
-        emit(opcode)
-        branches.append((len(instructions), name))
-        word(0)
-
-    def push(address):
-        emit('68')
-        word(address)
-
-    def clear(offset):
-        emit('c705')
-        word(state + offset)
-        word(0)
-
-    emit('9c60 8bec')
-    emit('833d')
-    word(state + MESSAGE_READY)
-    emit('00')
-    branch('0f84', 'done')
-    clear(MESSAGE_READY)
-    push(state + MESSAGE_OBJECT)
-    call(0x72FD70)
-    emit('83c404 84c0')
-    branch('0f84', 'cleanup')
-    emit('be')
-    word(state + FIELDS)
-    emit('bf')
-    word(len(MESSAGE_FIELDS))
-    labels['field'] = len(instructions)
-    emit('8d4604 50 ff36 b9')
-    word(state + MESSAGE_OBJECT)
-    call(0x436750)
-    emit('84c0')
-    branch('0f84', 'cleanup')
-    emit('83c624 4f')
-    branch('0f85', 'field')
-    emit('6a01')
-    push(state + MESSAGE_OBJECT)
-    emit('6a00')
-    push(0xDD601C)
-    emit('bf')
-    word(3)
-    call(0x730570)
-    emit('83c410')
-    labels['cleanup'] = len(instructions)
-    emit('b9')
-    word(state + MESSAGE_OBJECT)
-    call(0x436660)
-    labels['done'] = len(instructions)
-    emit('8be5 619d c3')
-    for offset, target in branches:
-        struct.pack_into('<i', instructions, offset, labels[target] - offset - 4)
-    return bytes(instructions)
+def build_message_poll(entry, state):
+    """聊天视图就绪才向宿主要一条消息；原版函数完成对象创建、控制器选择和释放。"""
+    instructions = bytearray(b'\x9c')  # pushfd
+    instructions.extend(b'\x80\x3d' + struct.pack('<I', CHAT_VIEW_READY) + b'\x00')
+    instructions.extend(b'\x74\x00')
+    view_not_ready = len(instructions) - 1
+    poll_trap = entry + len(instructions)
+    instructions.extend(b'\xcc')
+    instructions.extend(b'\x83\x3d' + struct.pack('<I', state + MESSAGE_READY) + b'\x00')
+    instructions.extend(b'\x74\x00')
+    no_message = len(instructions) - 1
+    instructions.extend(b'\xc7\x05' + struct.pack('<II', state + MESSAGE_READY, 0))
+    # 保存寄存器，将连续的 15 个参数字复制到对齐的调用栈，由调用者收栈。
+    instructions.extend(bytes.fromhex('60 8bec 83e4f0 83ec40 8bfc fc'))
+    instructions.extend(b'\xbe' + struct.pack('<I', state + ARGUMENTS_OFFSET))
+    instructions.extend(b'\xb9' + struct.pack('<I', RECEIVE_ARGUMENTS.size // 4))
+    instructions.extend(bytes.fromhex('f3a5'))
+    instructions.extend(b'\xe8' + struct.pack('<i', RECEIVE_MESSAGE - entry - len(instructions) - 5))
+    instructions.extend(bytes.fromhex('8be5 61'))
+    for branch in (view_not_ready, no_message):
+        instructions[branch] = len(instructions) - branch - 1
+    instructions.extend(bytes.fromhex('9d c3'))
+    return bytes(instructions), poll_trap

@@ -1,7 +1,7 @@
 """执行商城空分类保护的实际字节码，验证正常路径及原生收尾。"""
 from pathlib import Path
 import unittest
-import zlib
+from codol_rebuild.adapters.game.v1649370.movie_identity import compress_movie
 
 from codol_rebuild.adapters.game.v1649370.session import ui_movie
 from codol_rebuild.adapters.game.v1649370.frontend import ui_navigation as nav
@@ -78,8 +78,8 @@ class MarketNavigationTests(unittest.TestCase):
         at = nav.MARKET_ITEMS_OFFSET
         self.assertEqual(original[at:at+len(nav.MARKET_ITEMS_BEFORE)], nav.MARKET_ITEMS_BEFORE)
         self.assertEqual(patched[at:at+len(nav.MARKET_ITEMS_AFTER)], nav.MARKET_ITEMS_AFTER)
-        self.assertEqual(len(patched), len(original))
-        self.assertLessEqual(len(zlib.compress(patched, 9)), ui_movie.COMPRESSED_SIZE)
+        self.assertEqual(len(patched), int.from_bytes(patched[4:8], 'little'))
+        self.assertLessEqual(len(compress_movie(patched)), ui_movie.COMPRESSED_SIZE)
 
 
 if __name__ == '__main__':

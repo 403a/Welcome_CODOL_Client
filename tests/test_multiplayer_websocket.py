@@ -102,17 +102,19 @@ class RealtimeTests(unittest.TestCase):
                 client.start('pl_test', 'fp')
                 session.begin('大厅中文', 'lobby', None)
                 session.begin('房间中文', 'room', '10')
+                session.begin('队伍中文', 'team', '10')
                 displayed = []
                 def done():
                     dispatcher.poll()
                     message = session.poll_message('10')
                     if message is not None:
                         displayed.append(message)
-                    return len(displayed) == 2
+                    return len(displayed) == 3
                 wait_for(done)
                 self.assertEqual(displayed, [{'scope': 'lobby', 'text': '大厅中文'},
-                                             {'scope': 'room', 'roomId': '10', 'text': '房间中文'}])
-                self.assertEqual(len(received), 2)
+                                             {'scope': 'room', 'roomId': '10', 'text': '房间中文'},
+                                             {'scope': 'team', 'roomId': '10', 'text': '队伍中文'}])
+                self.assertEqual(len(received), 3)
                 self.assertTrue(all(frame['type'] == 'chat_send' for frame in received))
             finally:
                 client.close()

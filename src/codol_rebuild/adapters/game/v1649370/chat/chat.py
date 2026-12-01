@@ -1,16 +1,16 @@
-"""1649370 普通聊天桥：接管大厅/房间分派，保留原生输入及通知流程。"""
+"""1649370 普通聊天桥：大厅、房间和队伍共用原生输入及接收通知。"""
 import struct
 from codol_rebuild.application.chat.contracts import ChatPort
 from codol_rebuild.adapters.game.v1649370.chat.chat_message import (
-    CAPACITY, FIELDS, CONTRACT as MESSAGE_CONTRACT, read_word,
-    native_sender_id, encode_message, build_message_dispatch,
+    CAPACITY, ARGUMENTS_OFFSET, CONTRACT as MESSAGE_CONTRACT, read_word,
+    native_sender_id, encode_message, build_message_poll,
 )
 
 SEND_DISPATCH = 0x726F2E
 # 原生提前返回分支与分派点使用相同栈布局，释放 GFx 临时对象后正常返回。
 # 日志尾部另有 28 字节参数栈，不能从分派点直接跳入其清理段。
 SEND_CLEANUP = 0x726FA4
-CHANNEL_SCOPES = {0: 'lobby', 3: 'room'}
+CHANNEL_SCOPES = {0: 'lobby', 3: 'room', 5: 'team'}
 NATIVE_CHANNELS = {scope: channel for channel, scope in CHANNEL_SCOPES.items()}
 CONTRACT = {
     **MESSAGE_CONTRACT,
@@ -42,12 +42,11 @@ def build_adapter(entry, state):
     instructions = bytearray(b'\xcc' + CONTRACT[SEND_DISPATCH])
     instructions.extend(b'\xe9' + struct.pack('<i', SEND_DISPATCH + 7 - entry - len(instructions) - 5))
     poll_address = entry + len(instructions)
-    # 暂停点不执行原生调用；恢复后共用消息发布桩保存全部寄存器。
-    instructions.extend(b'\xcc')
-    instructions.extend(build_message_dispatch(entry + len(instructions), state))
+    poll_code, poll_trap = build_message_poll(poll_address, state)
+    instructions.extend(poll_code)
     patch = b'\xe9' + struct.pack('<i', entry - SEND_DISPATCH - 5) + b'\x90\x90'
     return {'code': bytes(instructions), 'patch': patch, 'poll': poll_address,
-            'traps': {entry: 'send', poll_address: 'poll'}}
+            'traps': {entry: 'send', poll_trap: 'poll'}}
 
 
 class ChatBridge:
@@ -79,7 +78,7 @@ class ChatBridge:
         self.state = self.process.allocate(CAPACITY)
         entry = self.process.allocate(4096)
         self.plan = build_adapter(entry, self.state)
-        self._write(self.state, bytes(FIELDS))
+        self._write(self.state, bytes(ARGUMENTS_OFFSET))
         self._write(entry, self.plan['code'])
         self.process.executable(entry, 4096)
         self._write(SEND_DISPATCH, self.plan['patch'])
