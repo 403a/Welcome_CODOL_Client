@@ -2,6 +2,8 @@
 import ctypes
 import json
 import msvcrt
+import os
+import tempfile
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import subprocess
@@ -13,6 +15,38 @@ from tkinter import messagebox, ttk
 from codol_rebuild.updater import check_release, install_release, version_number
 
 PUBLIC_URL = 'https://pub-aa6c360bfe0e4f8eba38db385971c090.r2.dev'
+
+
+def start_isolated_launcher(program):
+    # 窗口从临时目录运行，更新安装目录中的运行库时不占用目标文件。
+    environment = os.environ.copy()
+    environment['CODOL_LAUNCHER_PROGRAM'] = str(program)
+    environment['CODOL_LAUNCHER_PARENT'] = environment.pop('NUITKA_ONEFILE_PARENT', str(os.getpid()))
+    command = r"""
+$ErrorActionPreference = 'Stop'
+$launcherDirectory = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+try {
+    $parent = Get-Process -Id $env:CODOL_LAUNCHER_PARENT -ErrorAction SilentlyContinue
+    if ($parent) { $parent.WaitForExit() }
+    [IO.Directory]::CreateDirectory($launcherDirectory) | Out-Null
+    $launcher = Join-Path $launcherDirectory 'CODOLLauncher.exe'
+    Copy-Item -LiteralPath $env:CODOL_LAUNCHER_PROGRAM -Destination $launcher
+    $installDirectory = [IO.Path]::GetDirectoryName($env:CODOL_LAUNCHER_PROGRAM)
+    & $launcher --installation-directory $installDirectory | Out-Null
+} catch {
+    Add-Type -AssemblyName System.Windows.Forms
+    [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'CODOL') | Out-Null
+} finally {
+    if ([IO.Path]::GetDirectoryName($launcherDirectory) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+        [IO.Directory]::Exists($launcherDirectory)) {
+        Remove-Item -LiteralPath $launcher -Force
+        [IO.Directory]::Delete($launcherDirectory)
+    }
+}
+"""
+    powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    subprocess.Popen([str(powershell), '-NoProfile', '-NonInteractive', '-Command', command],
+                     env=environment, cwd=tempfile.gettempdir(), creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 class Launcher:
@@ -105,7 +139,7 @@ class Launcher:
                 self.status.configure(text=f'操作失败：{value}')
             elif operation == 'install':
                 self.current = self.release['version']
-                self.status.configure(text='安装完成。')
+                self.status.configure(text='更新安装完成。')
             else:
                 self.release = value
                 commit_file = self.directory / 'release-commit.txt'
@@ -139,7 +173,14 @@ class Launcher:
 
 
 def main():
-    directory = Path(sys.argv[0]).resolve().parent
+    program = Path(sys.argv[0]).resolve()
+    if len(sys.argv) == 3 and sys.argv[1] == '--installation-directory':
+        directory = Path(sys.argv[2]).resolve()
+    elif '__compiled__' in globals():
+        start_isolated_launcher(program)
+        return
+    else:
+        directory = program.parent
     with (directory / '.launcher.lock').open('a+b') as lock:
         lock.seek(0)
         try:
