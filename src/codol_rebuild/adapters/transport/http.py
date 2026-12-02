@@ -139,8 +139,9 @@ class HttpGateway:
         return self._request('PATCH', '/api/v1/rooms/'+_identifier(room_id, 'rm')+'/members/me/ready',
                              {'ready': ready}, player_id)
 
-    def __init__(self, server, timeout=5.0):
+    def __init__(self, server, timeout=5.0, *, client_version=''):
         self.server = normalize_server(server)
+        self.client_version = client_version
         if not 0.1 <= timeout <= 30:
             raise ValueError('请求超时须为 0.1～30 秒')
         self.timeout = timeout
@@ -195,7 +196,7 @@ class HttpGateway:
             raise OnlineError(error_code, detail, uncertain=method in ('POST', 'PUT')) from error
 
     def login(self, fingerprint, username, player_id):
-        payload = {'fingerprint': fingerprint, 'username': username}
+        payload = {'fingerprint': fingerprint, 'username': username, 'clientVersion': self.client_version}
         if player_id:
             payload['playerId'] = player_id
         data = self._request('POST', '/api/v1/login', payload)

@@ -1,5 +1,6 @@
 """会话与房间边界回归：生命周期顺序、身份保留、公共调度和单向依赖。"""
 import ast
+import json
 from io import BytesIO
 from urllib.error import HTTPError, URLError
 from pathlib import Path
@@ -28,6 +29,9 @@ class OnlineSessionTests(unittest.TestCase):
         invalid_response = BytesIO(b'html')
         invalid_response.status = 200
         cases = [
+            (HTTPError('http://localhost', 403, 'Forbidden', {}, BytesIO(json.dumps({'error': {
+                'code': 'CLIENT_VERSION_TOO_OLD', 'message': '版本过旧,请更新客户端'}}).encode())),
+             '版本过旧,请更新客户端', '版本过旧,请更新客户端'),
             (URLError(ConnectionRefusedError('connection refused')), unavailable, 'connection refused'),
             (HTTPError('http://localhost', 502, 'Bad Gateway', {}, BytesIO()), unavailable, 'HTTP 502'),
             (URLError(TimeoutError('timed out')), '登录超时，请稍后再试。', 'timed out'),

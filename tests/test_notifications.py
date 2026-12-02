@@ -39,6 +39,18 @@ class NativeNotificationTests(unittest.TestCase):
         notifications.prepare_next_message()
         self.assertEqual(process.write.call_count, 4)
 
+    def test_login_failure_uses_native_quit_button_and_publishes_last(self):
+        notifications, process = self.make_notifications(1)
+        notifications.show_login_error('版本过旧,请更新客户端')
+        arguments_write, ready_write = process.write.call_args_list
+        address, payload = arguments_write.args
+        self.assertEqual(struct.unpack_from('<II', payload, 12), (6, address + 96))
+        self.assertEqual(struct.unpack_from('<II', payload, 44), (3, 0))
+        self.assertEqual(struct.unpack_from('<II', payload, 76), (3, 3))
+        self.assertEqual(payload[96:], '版本过旧,请更新客户端'.encode('utf8') + bytes(1))
+        self.assertEqual(ready_write.args, (address - 4, struct.pack('<I', 1)))
+        self.assertFalse(notifications.pending_messages)
+
     def test_truncation_keeps_complete_characters_and_terminator(self):
         for language_value, encoding, expected in ((0, 'utf-8', 'A'+'中'*333),
                                                     (1, 'gbk', 'A'+'中'*499)):

@@ -344,13 +344,14 @@ class GameSessionBridge:
             room_publication = self.multiplayer.install_adapters(room_plan)
             self.online_bridge = OnlineSessionBridge(
                 self.process, self.online_session, room_publication['state'], self._online_connected, self.record,
-                self.multiplayer.notifications.message)
+                self.multiplayer.notifications.show_login_error)
             self.login_trap = lobby_entry + plan['login_trap_offset']
             tick = self.process.allocate(4096)
             tick_plan = build_tick(tick, room_publication['state'], profile_data_address + 72,
                                    lobby_entry, room_publication['entries'], room_publication['list_publish'],
                                    self.name_adapter.get('poll'), broadcast_completion_poll=broadcast_completion_poll,
-                                   inventory_polls=(self.purchase_adapter['poll'], self.supply_drop_bridge.poll_entry))
+                                   inventory_polls=(self.purchase_adapter['poll'], self.supply_drop_bridge.poll_entry),
+                                   login_error_arguments=self.multiplayer.notifications.login_error_arguments)
             if len(tick_plan['code']) > 4096:
                 raise ValueError('会话帧桥超出代码页')
             checked_write(self.process, tick, tick_plan['code'])
@@ -469,9 +470,7 @@ class GameSessionBridge:
         if code in (2147483651, 1073741855) and address == self.login_trap:
             if event.tid != self.process.main_thread_id:
                 raise ValueError('仓库登录必须从大厅主线程发起')
-            failure = self.online_bridge.poll()
-            if failure:
-                raise ValueError(f'联机仓库未能就绪：{failure}')
+            self.online_bridge.poll()
             thread, context = self.process.context(event.tid)
             try:
                 struct.pack_into('<I', context, 184, address + 1)

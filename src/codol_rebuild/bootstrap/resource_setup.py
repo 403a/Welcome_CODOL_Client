@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from codol_rebuild.core.paths import REBUILD_ROOT as ROOT, USER_DATA_ROOT
 from codol_rebuild.resources.runtime_cache import prepare_library
 from codol_rebuild.platform.resource_cache_acl import protect_cache
-from codol_rebuild.platform.resource_acl import apply_runtime_acl
+from codol_rebuild.platform.resource_acl import apply_runtime_acl, prepare_native_log
 from codol_rebuild.adapters.game.v1649370.image import prepare_runtime_image
 FORBIDDEN = {'codomp_client_shipretailbase.dll', 'tersafe.dll', 'tenslx.dll', 'tenproxy.dll', 'gamerpcs.dll', 'tenrpcs.dll', 'ace-ats32.dll', 'ace-drv32.dll', 'vsddrvdll.dll', 'policyprobe.dll', 'tp3helper.exe', 'gbspy.dll', 'tcj.dll'}
 
@@ -58,7 +58,7 @@ def close_runtime_resources(runtime_lease, packed_view, log):
 
 
 def prepare_reusable_runtime(args, run_dir, session_stage, log, phase_done, image):
-    """复用按版本独占的完整程序目录；可写数据始终保存在当前会话中。"""
+    """复用按版本独占的程序目录，绑定会话数据、玩家设置并准备原生日志。"""
     from codol_rebuild.platform.runtime_directory import acquire_runtime_directory, SESSION_DIRECTORIES
     from codol_rebuild.platform.resource_mount import mount_resource
     from codol_rebuild.resources.runtime_cache import save_receipt
@@ -182,6 +182,7 @@ def prepare_reusable_runtime(args, run_dir, session_stage, log, phase_done, imag
         apply_runtime_acl(session_stage)
         lease.bind_session(session_stage)
         lease.bind_players(players_directory)
+        prepare_native_log(program)
         phase_done('session-settings-and-mounts')
         return {'image': image, 'exe': executable, 'pe': prepared_image,
                 'players_directory': players_directory, 'runtime_lease': lease, 'packed_view': packed_view}
