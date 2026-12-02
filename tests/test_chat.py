@@ -169,8 +169,8 @@ class ChatTests(unittest.TestCase):
         process = Mock(main_thread_id=1, context=Mock(return_value=(100, bytearray(256))))
         bridge = chat.ChatBridge(process, ChatSession(Mock(), inbox, lambda: '10'), lambda: '20')
         bridge.player_id = 'pl_self'
-        bridge.traps = {0x2000: 'poll'}
-        bridge.handle(Mock(tid=1), 0x2000)
+        bridge.state = 0x21000000
+        bridge.prepare_message()
         process.read.assert_not_called()
         process.write.assert_not_called()
 
@@ -188,18 +188,17 @@ class ChatTests(unittest.TestCase):
         calls = [int(instruction.op_str, 16) for instruction in decoded if instruction.mnemonic == 'call']
         self.assertEqual(calls, [chat_message.RECEIVE_MESSAGE])
 
-    def test_common_movie_frame_dispatches_then_delivers_chat_and_broadcast(self):
+    def test_common_movie_frame_consumes_chat_and_broadcast_without_breakpoints(self):
         frame_entry = 0x20000000
         message_polls = (0x22000100, 0x22000200)
-        code, dispatch_trap = build_message_tick(frame_entry, 0x21000000, 0x21000004, message_polls)
+        code = build_message_tick(frame_entry, 0x21000000, 0x21000004, message_polls)
         disassembler = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
         instructions = list(disassembler.disasm(code, frame_entry))
         self.assertEqual(sum(instruction.size for instruction in instructions), len(code))
         self.assertEqual([instruction.address for instruction in instructions if instruction.mnemonic == 'int3'],
-                         [dispatch_trap])
+                         [])
         message_calls = [instruction for instruction in instructions if instruction.mnemonic == 'call']
         self.assertEqual([int(instruction.op_str, 16) for instruction in message_calls], list(message_polls))
-        self.assertLess(dispatch_trap, message_calls[0].address)
         restore_stack = instructions[-4]
         self.assertEqual((restore_stack.mnemonic, restore_stack.op_str), ('mov', 'esp, ebp'))
         skips = [instruction for instruction in instructions if instruction.mnemonic in ('jne', 'jb')]

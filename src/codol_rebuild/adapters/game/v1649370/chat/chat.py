@@ -3,7 +3,7 @@ import struct
 from codol_rebuild.application.chat.contracts import ChatPort
 from codol_rebuild.adapters.game.v1649370.chat.chat_message import (
     CAPACITY, ARGUMENTS_OFFSET, CONTRACT as MESSAGE_CONTRACT, read_word,
-    native_sender_id, encode_message, build_message_poll,
+    sender_id_for_delivery, MessagePublication, encode_message, build_message_poll,
 )
 
 SEND_DISPATCH = 0x726F2E
@@ -42,11 +42,10 @@ def build_adapter(entry, state):
     instructions = bytearray(b'\xcc' + CONTRACT[SEND_DISPATCH])
     instructions.extend(b'\xe9' + struct.pack('<i', SEND_DISPATCH + 7 - entry - len(instructions) - 5))
     poll_address = entry + len(instructions)
-    poll_code, poll_trap = build_message_poll(poll_address, state)
-    instructions.extend(poll_code)
+    instructions.extend(build_message_poll(poll_address, state))
     patch = b'\xe9' + struct.pack('<i', entry - SEND_DISPATCH - 5) + b'\x90\x90'
     return {'code': bytes(instructions), 'patch': patch, 'poll': poll_address,
-            'traps': {entry: 'send', poll_trap: 'poll'}}
+            'traps': {entry: 'send'}}
 
 
 class ChatBridge:
@@ -54,6 +53,7 @@ class ChatBridge:
 
     def __init__(self, process, port: ChatPort, current_room):
         self.process = process
+        self.publication = MessagePublication(process)
         self.port = port
         self.current_room = current_room
         self.player_id = None
@@ -85,6 +85,16 @@ class ChatBridge:
         self.traps = self.plan['traps']
         return self.plan['poll']
 
+    def prepare_message(self):
+        """在宿主线程准备下一条消息，游戏线程自行消费。"""
+        if self.player_id is None or self.state is None or not self.publication.available(self.state):
+            return
+        message = self.port.poll_message(self.current_room())
+        if message is not None:
+            sender_id = sender_id_for_delivery(message['senderId'], self.player_id)
+            self.publication.publish(self.state, encode_message(
+                message, sender_id, self.state, NATIVE_CHANNELS[message['scope']], -1))
+
     def handle(self, event, address):
         """发送不等待结果；展示只消费推送，迟到房间消息在编码前丢弃。"""
         if event.tid != self.process.main_thread_id:
@@ -94,19 +104,12 @@ class ChatBridge:
             next_instruction = address + 1
             if self.player_id is not None:
                 room_id = self.current_room()
-                if self.traps[address] == 'send':
-                    stack_address = struct.unpack_from('<I', context, 196)[0]
-                    request = read_request(self.process.read, stack_address)
-                    if request is not None:
-                        text, scope = request
-                        self.port.begin(text, scope, room_id)
-                        next_instruction = SEND_CLEANUP
-                else:
-                    message = self.port.poll_message(room_id)
-                    if message is not None:
-                        sender_id = native_sender_id(self.process.read, message['senderId'], self.player_id)
-                        self._write(self.state, encode_message(
-                            message, sender_id, self.state, NATIVE_CHANNELS[message['scope']], -1))
+                stack_address = struct.unpack_from('<I', context, 196)[0]
+                request = read_request(self.process.read, stack_address)
+                if request is not None:
+                    text, scope = request
+                    self.port.begin(text, scope, room_id)
+                    next_instruction = SEND_CLEANUP
             struct.pack_into('<I', context, 184, next_instruction)
             self.process.set_context(thread, context)
         finally:

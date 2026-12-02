@@ -25,6 +25,7 @@ class BroadcastConsumptionTests(unittest.TestCase):
         self.memory.word(profile.layout.INVENTORY_COUNT, 2)
         profile.publish_currency(self.memory.read, self.memory.write, {'gp': 50, 'cp': 75})
         self.process = Mock(read=self.memory.read, write=self.memory.write, main_thread_id=1)
+        self.process.write_data = self.memory.write
         self.process.context.return_value = (100, bytearray(256))
         self.profiles = LocalProfileBridge(self.process, Mock(), {}, Mock())
         self.profiles._ready = True
@@ -39,8 +40,7 @@ class BroadcastConsumptionTests(unittest.TestCase):
         self.bridge.state = 0x21000000
         self.bridge.player_id = 'pl_sender'
         self.completion_poll = 0x20000000
-        self.message_poll = 0x20000100
-        self.bridge.traps = {self.completion_poll: 'completion_poll', self.message_poll: 'message_poll'}
+        self.bridge.traps = {self.completion_poll: 'completion_poll'}
 
     @staticmethod
     def snapshot(revision, small_quantity, large_quantity):
@@ -82,8 +82,9 @@ class BroadcastConsumptionTests(unittest.TestCase):
 
     def test_duplicate_received_messages_do_not_consume_a_speaker(self):
         self.port.poll_message.return_value = server_message('small')['payload']
-        self.poll(self.message_poll)
-        self.poll(self.message_poll)
+        self.bridge.prepare_message()
+        self.bridge.prepare_message()
+        self.port.poll_message.assert_called_once_with()
         self.port.poll_sent.assert_not_called()
         self.assertEqual(self.word(self.small_slot + 4), 2)
         self.assertEqual(self.result_field(broadcast.MESSAGE_READY), 1)
@@ -95,7 +96,7 @@ class BroadcastConsumptionTests(unittest.TestCase):
         self.port.poll_sent.return_value = self.confirmed(self.snapshot(2, 1, 3), 'small')
         self.poll(self.completion_poll)
         self.port.poll_message.assert_not_called()
-        self.poll(self.message_poll)
+        self.bridge.prepare_message()
         self.assertEqual(self.word(self.small_slot + 4), 1)
         self.assertEqual(self.word(self.large_slot + 4), 3)
         self.assertEqual(self.result_field(broadcast.MESSAGE_READY), 1)
@@ -107,7 +108,7 @@ class BroadcastConsumptionTests(unittest.TestCase):
         self.memory.word(self.bridge.state + broadcast.SENT_SPEAKER_TYPE, 1)
         self.port.poll_message.return_value = server_message('large')['payload']
         self.port.poll_sent.side_effect = OSError('喇叭数量不足')
-        self.poll(self.message_poll)
+        self.bridge.prepare_message()
         self.port.poll_sent.assert_not_called()
         self.poll(self.completion_poll)
         self.assertEqual(self.result_field(broadcast.SEND_COMPLETE), 1)

@@ -27,12 +27,28 @@ def read_word(read, address):
     return struct.unpack('<I', read(address, 4))[0]
 
 
-def native_sender_id(read, sender_id, local_player_id):
-    """本人沿用原生玩家编号，其他玩家沿用房间成员的显示编号映射。"""
+def sender_id_for_delivery(sender_id, local_player_id):
+    """远端玩家沿用房间编号映射；零留给游戏线程在消费时解析本人的原生编号。"""
     if sender_id == local_player_id:
-        identity_object = read_word(read, 0x84ABB08) or read_word(read, 0x84ABB14)
-        return struct.unpack('<Q', read(identity_object + 0xF8, 8))[0] if identity_object else 0
+        return 0
     return int.from_bytes(hashlib.sha256(sender_id.encode('utf-8')).digest()[:8], 'little') or 1
+
+
+class MessagePublication:
+    """单生产者接收槽。原生接收函数返回后才可复用参数和字符串。"""
+    def __init__(self, process):
+        self.process = process
+        self.awaiting_consumption = False
+
+    def available(self, state):
+        if self.awaiting_consumption:
+            self.awaiting_consumption = read_word(self.process.read, state + MESSAGE_READY) != 0
+        return not self.awaiting_consumption
+
+    def publish(self, state, encoded_message):
+        self.process.write_data(state + ARGUMENTS_OFFSET, encoded_message[ARGUMENTS_OFFSET:])
+        self.process.write_data(state + MESSAGE_READY, struct.pack('<I', 1))
+        self.awaiting_consumption = True
 
 
 def encode_message(message, sender_id, state, channel_id, speaker_type):
@@ -62,25 +78,32 @@ def encode_message(message, sender_id, state, channel_id, speaker_type):
 
 
 def build_message_poll(entry, state):
-    """聊天视图就绪才向宿主要一条消息；原版函数完成对象创建、控制器选择和释放。"""
+    """视图就绪时消费已完整发布的消息，使用期间将槽标为占用。"""
     instructions = bytearray(b'\x9c')  # pushfd
     instructions.extend(b'\x80\x3d' + struct.pack('<I', CHAT_VIEW_READY) + b'\x00')
     instructions.extend(b'\x74\x00')
     view_not_ready = len(instructions) - 1
-    poll_trap = entry + len(instructions)
-    instructions.extend(b'\xcc')
-    instructions.extend(b'\x83\x3d' + struct.pack('<I', state + MESSAGE_READY) + b'\x00')
-    instructions.extend(b'\x74\x00')
+    instructions.extend(b'\x83\x3d' + struct.pack('<I', state + MESSAGE_READY) + b'\x01')
+    instructions.extend(b'\x75\x00')
     no_message = len(instructions) - 1
-    instructions.extend(b'\xc7\x05' + struct.pack('<II', state + MESSAGE_READY, 0))
+    instructions.extend(b'\xc7\x05' + struct.pack('<II', state + MESSAGE_READY, 2))
     # 保存寄存器，将连续的 15 个参数字复制到对齐的调用栈，由调用者收栈。
     instructions.extend(bytes.fromhex('60 8bec 83e4f0 83ec40 8bfc fc'))
     instructions.extend(b'\xbe' + struct.pack('<I', state + ARGUMENTS_OFFSET))
     instructions.extend(b'\xb9' + struct.pack('<I', RECEIVE_ARGUMENTS.size // 4))
     instructions.extend(bytes.fromhex('f3a5'))
+    # 在已保存寄存器的游戏主线程上，按原 GetPlayerID 约定填写两组本人编号。
+    instructions.extend(bytes.fromhex('8b0424 0b442404 7500'))
+    remote_sender = len(instructions) - 1
+    instructions.extend(bytes.fromhex('a108bb4a08 85c0 7505 a114bb4a08 85c0 7400'))
+    missing_identity = len(instructions) - 1
+    instructions.extend(bytes.fromhex('8b90fc000000 8b80f8000000 890424 89542404 8944240c 89542410'))
+    for displacement in (remote_sender, missing_identity):
+        instructions[displacement] = len(instructions) - displacement - 1
     instructions.extend(b'\xe8' + struct.pack('<i', RECEIVE_MESSAGE - entry - len(instructions) - 5))
     instructions.extend(bytes.fromhex('8be5 61'))
+    instructions.extend(b'\xc7\x05' + struct.pack('<II', state + MESSAGE_READY, 0))
     for branch in (view_not_ready, no_message):
         instructions[branch] = len(instructions) - branch - 1
     instructions.extend(bytes.fromhex('9d c3'))
-    return bytes(instructions), poll_trap
+    return bytes(instructions)

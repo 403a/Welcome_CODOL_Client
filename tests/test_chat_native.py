@@ -60,8 +60,7 @@ class ChatNativeTests(unittest.TestCase):
             workspace = Path(directory)
             plan = build_adapter(0x20000000, 0x21000000)
             instructions = bytearray(plan['code'])
-            for address in plan['traps']:
-                instructions[address - 0x20000000] = 0x90
+            self.assertTrue(all(address < plan['poll'] for address in plan['traps']))
             relocate_fixture_calls(instructions, 0x20000000)
             (workspace / 'code.bin').write_bytes(instructions)
             executable = workspace / 'fixture.exe'

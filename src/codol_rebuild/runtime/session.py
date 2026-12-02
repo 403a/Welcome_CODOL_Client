@@ -88,15 +88,21 @@ class ProcessSession:
             raise ValueError('部分内存读取')
         return buf.raw
 
+    def write_data(self, address, data):
+        """只向适配器已分配的可写数据页发布内容。"""
+        self.ensure_active()
+        count = SIZE()
+        check(api(K, 'WriteProcessMemory', W.BOOL, PTR, PTR, PTR, SIZE, C.POINTER(SIZE))(
+            self.info.process, address, C.c_char_p(data), len(data), C.byref(count)))
+        if count.value != len(data):
+            raise ValueError('部分内存写入')
+
     def write(self, address, data):
         self.ensure_active()
         old = W.DWORD()
-        count = SIZE()
         check(api(K, 'VirtualProtectEx', W.BOOL, PTR, PTR, SIZE, W.DWORD, C.POINTER(W.DWORD))(self.info.process, address, len(data), 64, C.byref(old)))
         try:
-            check(api(K, 'WriteProcessMemory', W.BOOL, PTR, PTR, PTR, SIZE, C.POINTER(SIZE))(self.info.process, address, C.c_char_p(data), len(data), C.byref(count)))
-            if count.value != len(data):
-                raise ValueError('部分内存写入')
+            self.write_data(address, data)
             check(api(K, 'FlushInstructionCache', W.BOOL, PTR, PTR, SIZE)(self.info.process, address, len(data)))
         finally:
             ignored = W.DWORD()

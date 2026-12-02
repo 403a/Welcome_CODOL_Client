@@ -44,8 +44,9 @@ class DebugLoop:
     def run(self):
         until=time.monotonic()+self.args.seconds
         while self.args.until_close or time.monotonic() < until:
+            self.bridge.service_realtime()
             event = EVENT()
-            if not api(K, 'WaitForDebugEvent', W.BOOL, C.POINTER(EVENT), W.DWORD)(C.byref(event), 200):
+            if not api(K, 'WaitForDebugEvent', W.BOOL, C.POINTER(EVENT), W.DWORD)(C.byref(event), 32):
                 if C.get_last_error() == 121:
                     self.bridge.idle()
                     continue

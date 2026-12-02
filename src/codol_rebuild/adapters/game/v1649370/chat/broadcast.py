@@ -3,14 +3,14 @@
 SendLoudSpeaker 的 GFx 参数取法来自 0x7273B0；接管类型 0（大）和 1（小）。
 成功复用 0x7C4AB0(bool, error, type)，其 ret 12 清栈；接收复用
 原版公共消息入口，按当前电影分派。
-所有进程访问均发生在主线程暂停点；网络结果由应用端口交接。
+宿主发布到专用接收槽，原生消息展示由游戏主线程消费。
 """
 import struct
 from codol_rebuild.application.errors import OnlineError
 from codol_rebuild.application.broadcast.contracts import BroadcastPort
 from codol_rebuild.adapters.game.v1649370.chat.chat_message import (
     CAPACITY, MESSAGE_READY, ARGUMENTS_OFFSET,
-    CONTRACT as MESSAGE_CONTRACT, read_word, native_sender_id, build_message_poll,
+    CONTRACT as MESSAGE_CONTRACT, read_word, sender_id_for_delivery, MessagePublication, build_message_poll,
     encode_message as encode_chat_message,
 )
 
@@ -114,9 +114,7 @@ def build_adapter(entry, state):
     labels['completion_done'] = len(instructions)
     emit('8be5 619d c3')
     message_poll = entry + len(instructions)
-    message_code, message_trap = build_message_poll(message_poll, state)
-    instructions.extend(message_code)
-    traps[message_trap] = 'message_poll'
+    instructions.extend(build_message_poll(message_poll, state))
     for offset, target in branches:
         struct.pack_into('<i', instructions, offset, labels[target] - offset - 4)
     patch = b'\xe9' + struct.pack('<i', entry - SEND_HANDLER - 5) + b'\x90'
@@ -129,6 +127,7 @@ class BroadcastBridge:
 
     def __init__(self, process, port: BroadcastPort, apply_inventory):
         self.process = process
+        self.publication = MessagePublication(process)
         self.port = port
         self.apply_inventory = apply_inventory
         self.state = None
@@ -166,8 +165,17 @@ class BroadcastBridge:
         if self.process.read(address, len(data)) != data:
             raise ValueError('广播适配写入回读失败')
 
+    def prepare_message(self):
+        """在宿主线程准备下一条消息，游戏线程自行消费。"""
+        if self.player_id is None or self.state is None or not self.publication.available(self.state):
+            return
+        message = self.port.poll_message()
+        if message is not None:
+            sender_id = sender_id_for_delivery(message['senderId'], self.player_id)
+            self.publication.publish(self.state, encode_message(message, sender_id, self.state))
+
     def handle(self, event, address):
-        """只在主线程暂停点读参数、分派消息和准备下一次原生通知。"""
+        """在发送及发送确认暂停点交接原生参数。"""
         if event.tid != self.process.main_thread_id:
             raise ValueError('广播原生操作必须在主线程执行')
         thread, context = self.process.context(event.tid)
@@ -182,13 +190,6 @@ class BroadcastBridge:
                         self._write(self.state + SENT_SPEAKER_TYPE,
                                     struct.pack('<I', NATIVE_SPEAKER_TYPES[request[1]]))
                         next_instruction = self.plan['return']
-            elif self.traps[address] == 'message_poll':
-                message = self.port.poll_message() if self.player_id is not None else None
-                if message is not None:
-                    sender_id = native_sender_id(self.process.read, message['senderId'], self.player_id)
-                    encoded_message = encode_message(message, sender_id, self.state)
-                    self._write(self.state + ARGUMENTS_OFFSET, encoded_message[ARGUMENTS_OFFSET:])
-                    self._write(self.state + MESSAGE_READY, struct.pack('<I', 1))
             else:
                 try:
                     confirmation = self.port.poll_sent()

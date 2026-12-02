@@ -29,7 +29,6 @@ class GameSessionBridge:
         self.preview_caller_return = 0x5EBFF8
         self.login_trap = None
         self.session_traps = {}
-        self.message_dispatch_trap = None
         self.online_session = online_session
         self.online_bridge = None
         self.realtime_dispatcher = realtime_dispatcher
@@ -78,6 +77,15 @@ class GameSessionBridge:
 
     def checkpoint(self, force=False):
         self.profiles.save(force=force)
+
+    def service_realtime(self):
+        """由宿主循环独立分派事件，在游戏继续运行时填写适配器的接收槽。"""
+        if self.realtime_dispatcher is not None:
+            self.realtime_dispatcher.poll()
+        if self.chat_bridge is not None:
+            self.chat_bridge.prepare_message()
+        if self.broadcast_bridge is not None:
+            self.broadcast_bridge.prepare_message()
 
     def idle(self):
         if self.args.local_profile and self.online_session is None:
@@ -371,7 +379,7 @@ class GameSessionBridge:
         self.log['offline_menu_preview'] = True
 
     def _install_message_frame(self, profile_ready, message_polls):
-        """将唯一的实时分派与消息展示挂在两种电影共用的主线程调用边。"""
+        """在两种电影共用的主线程更新点消费已发布的消息。"""
         from codol_rebuild.adapters.game.v1649370.native_state import checked_write
         from codol_rebuild.adapters.game.v1649370.session.session_tick import (
             MOVIE_FRAME_CALL, MOVIE_FRAME_ORIGINAL, build_message_tick,
@@ -380,11 +388,10 @@ class GameSessionBridge:
             raise ValueError('聊天共用 UI 帧调用边不匹配')
         frame_entry = self.process.allocate(4096)
         frame_counter = self.process.allocate(4)
-        instructions, dispatch_trap = build_message_tick(frame_entry, frame_counter, profile_ready, message_polls)
+        instructions = build_message_tick(frame_entry, frame_counter, profile_ready, message_polls)
         checked_write(self.process, frame_counter, bytes(4))
         checked_write(self.process, frame_entry, instructions)
         self.process.executable(frame_entry, 4096)
-        self.message_dispatch_trap = dispatch_trap
         checked_write(self.process, MOVIE_FRAME_CALL, b'\xe8' + struct.pack('<i', frame_entry - MOVIE_FRAME_CALL - 5))
 
     def _poll_lobby_session(self, resume_address):
@@ -478,16 +485,12 @@ class GameSessionBridge:
         if code in (2147483651, 1073741855) and self.match_bridge and address in self.match_bridge.traps:
             self.match_bridge.handle(event, address)
             return True
-        if code in (2147483651, 1073741855) and (address in self.session_traps or address == self.message_dispatch_trap):
+        if code in (2147483651, 1073741855) and address in self.session_traps:
             if event.tid != self.process.main_thread_id:
                 raise ValueError('公共会话调度必须在主线程执行')
             thread, context = self.process.context(event.tid)
             try:
-                resume_address = address + 1
-                if address == self.message_dispatch_trap:
-                    self.realtime_dispatcher.poll()
-                else:
-                    resume_address = self._poll_lobby_session(resume_address)
+                resume_address = self._poll_lobby_session(address + 1)
                 struct.pack_into('<I', context, 184, resume_address)
                 self.process.set_context(thread, context)
             finally:
