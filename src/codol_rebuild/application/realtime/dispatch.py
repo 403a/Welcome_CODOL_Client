@@ -24,7 +24,7 @@ class EventInbox:
 
 
 class RealtimeDispatcher:
-    """由游戏调度点调用；不执行原生调用或业务规则。"""
+    """由宿主循环调用，按业务收件箱分派传输事件。"""
 
     def __init__(self, connection: EventSource):
         self._connection = connection

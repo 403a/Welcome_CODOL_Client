@@ -61,6 +61,8 @@ class BroadcastFixture {
             || channel != expectedChannel || timestamp != seconds || Text(formattedTime) != sentAt.ToLocalTime().ToString("HH:mm")
             || isNew != 1 || speakerType != expectedSpeakerType || isSystem != 0 || isInvestigator != 0)
             throw new Exception("wrong native receive arguments");
+        if (Marshal.ReadInt32(new IntPtr(State + 4)) != 2)
+            throw new Exception("publisher can overwrite live strings during delivery");
         messages++;
         return 1;
     }
@@ -94,12 +96,22 @@ class BroadcastFixture {
             pollMessage(); pollMessage();
             if (messages != 1 || confirmations != 0)
                 throw new Exception("message dispatch is not independent and exact");
+            // 本人的编号仅在消费线程从原生身份对象读取。
+            Map(0x084a0000, 65536);
+            Write(0x084abb14, 0x084a1000);
+            Marshal.WriteInt64(new IntPtr(0x084a10f8), unchecked((long)Sender));
+            Bytes(State, encodedMessage);
+            Marshal.WriteInt64(new IntPtr(State + 20), 0);
+            Marshal.WriteInt64(new IntPtr(State + 32), 0);
+            pollMessage();
+            if (messages != 2 || Marshal.ReadInt32(new IntPtr(State + 4)) != 0)
+                throw new Exception("local identity delivery did not release the slot");
             if (expectedSpeakerType != -1) {
                 Poll pollCompletion = LoadPoll(arguments[5]);
                 Bytes(State, encodedMessage);
                 Write(State + 16, 1); Write(State + 12, expectedSpeakerType); Write(State, 1);
                 pollCompletion(); pollCompletion();
-                if (confirmations != 1 || messages != 1)
+                if (confirmations != 1 || messages != 2)
                     throw new Exception("send completion consumed a message");
                 pollMessage(); pollMessage();
                 expectedSuccess = false;
@@ -107,7 +119,7 @@ class BroadcastFixture {
                 Bytes(State + 65536, Encoding.UTF8.GetBytes("余额或道具不足\0"));
                 Write(State + 16, 0); Write(State + 12, expectedSpeakerType); Write(State, 1);
                 pollMessage(); pollCompletion(); pollCompletion();
-                if (confirmations != 2 || messages != 3)
+                if (confirmations != 2 || messages != 4)
                     throw new Exception("failure and incoming message were not independent");
             }
             GC.KeepAlive(callbacks);

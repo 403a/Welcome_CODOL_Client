@@ -21,8 +21,11 @@ class BroadcastNativeTests(unittest.TestCase):
             workspace = Path(directory)
             plan = build_adapter(0x20000000, 0x21000000)
             instructions = bytearray(plan['code'])
-            for address in plan['traps']:
-                instructions[address - 0x20000000] = 0x90
+            self.assertTrue(all(address < plan['message_poll'] for address in plan['traps']))
+            # 夹具单独模拟发送确认，接收入口使用原始指令。
+            for address, phase in plan['traps'].items():
+                if phase == 'completion_poll':
+                    instructions[address - 0x20000000] = 0x90
             relocate_fixture_calls(instructions, 0x20000000)
             (workspace/'code.bin').write_bytes(instructions)
             executable = workspace/'fixture.exe'

@@ -34,55 +34,66 @@ def check_release(base_url):
 
 
 def install_release(root, base_url, release, *, progress=None):
-    # 先完整下载、核验并解包，再替换安装文件。
     with tempfile.TemporaryDirectory(dir=root) as temporary:
         stage = Path(temporary)
-        archive = stage / 'update.zip'
-        with urlopen(release_request(base_url + '/' + release['path']), timeout=30) as response, archive.open('wb') as output:
-            downloaded = 0
-            while chunk := response.read(256 * 1024):
-                downloaded += len(chunk)
-                if downloaded > release['size']:
-                    raise ValueError('下载文件校验失败')
-                output.write(chunk)
-                if progress:
-                    progress(downloaded)
-        with archive.open('rb') as stream:
-            if archive.stat().st_size != release['size'] or hashlib.file_digest(stream, 'sha256').hexdigest() != release['sha256']:
+        prepare_release(stage, base_url, release, progress=progress)
+        apply_release(root, stage)
+
+
+def prepare_release(stage, base_url, release, *, progress=None):
+    # 先完成下载、校验和解包，再替换安装文件。
+    archive = stage / 'update.zip'
+    with urlopen(release_request(base_url + '/' + release['path']), timeout=30) as response, archive.open('wb') as output:
+        downloaded = 0
+        while chunk := response.read(256 * 1024):
+            downloaded += len(chunk)
+            if downloaded > release['size']:
                 raise ValueError('下载文件校验失败')
-        staged = stage / 'files'
-        with ZipFile(archive) as package:
-            if 'CODOL.exe' not in package.namelist():
-                raise ValueError('更新包缺少 CODOL.exe')
-            for entry in package.infolist():
-                parts = entry.filename.rstrip('/').split('/')
-                if any(part in ('', '.', '..') or part.endswith((' ', '.')) or os.path.isreserved(part) or '\\' in part or ':' in part for part in parts):
-                    raise ValueError('更新包包含无效路径')
-                if entry.filename.lower() == 'codollauncher.exe':
-                    continue
-                package.extract(entry, staged)
-        marker = 'installed-version.json'
-        (staged / marker).write_text(json.dumps({'version': release['version']}), encoding='utf8')
-        files = [path for path in staged.rglob('*') if path.is_file() and path != staged / marker]
-        applied = []
-        try:
-            for source in [*files, staged / marker]:
-                relative = source.relative_to(staged)
-                target = root / relative
-                if target.resolve() != target:
-                    raise ValueError('安装路径包含重定向')
-                target.parent.mkdir(parents=True, exist_ok=True)
-                backup = None
-                if target.exists():
-                    backup = stage / 'backup' / relative
-                    backup.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(target, backup)
-                os.replace(source, target)
-                applied.append((target, backup))
-        except Exception:
-            for target, backup in reversed(applied):
-                if backup is None:
-                    target.unlink()
-                else:
-                    os.replace(backup, target)
-            raise
+            output.write(chunk)
+            if progress:
+                progress(downloaded)
+    with archive.open('rb') as stream:
+        if archive.stat().st_size != release['size'] or hashlib.file_digest(stream, 'sha256').hexdigest() != release['sha256']:
+            raise ValueError('下载文件校验失败')
+    staged = stage / 'files'
+    with ZipFile(archive) as package:
+        if 'CODOL.exe' not in package.namelist():
+            raise ValueError('更新包缺少 CODOL.exe')
+        for entry in package.infolist():
+            parts = entry.filename.rstrip('/').split('/')
+            if any(part in ('', '.', '..') or part.endswith((' ', '.')) or os.path.isreserved(part) or '\\' in part or ':' in part for part in parts):
+                raise ValueError('更新包包含无效路径')
+            if entry.filename.lower() == 'codollauncher.exe':
+                continue
+            package.extract(entry, staged)
+    marker = 'installed-version.json'
+    (staged / marker).write_text(json.dumps({'version': release['version']}), encoding='utf8')
+
+
+
+def apply_release(root, stage):
+    staged = stage / 'files'
+    marker = 'installed-version.json'
+    files = [path for path in staged.rglob('*') if path.is_file() and path != staged / marker]
+    applied = []
+    try:
+        for source in [*files, staged / marker]:
+            relative = source.relative_to(staged)
+            target = root / relative
+            if target.resolve() != target:
+                raise ValueError('安装路径包含重定向')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            backup = None
+            if target.exists():
+                backup = stage / 'backup' / relative
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, backup)
+            os.replace(source, target)
+            applied.append((target, backup))
+    except Exception:
+        for target, backup in reversed(applied):
+            if backup is None:
+                target.unlink()
+            else:
+                os.replace(backup, target)
+        raise

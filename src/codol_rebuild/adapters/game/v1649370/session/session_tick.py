@@ -14,7 +14,7 @@ MOVIE_FRAME_ORIGINAL = bytes.fromhex('e821006000')
 
 
 def build_message_tick(entry, frame_counter, profile_ready, message_polls):
-    """在共用 UI 帧分派一次 WS 消息，然后让各聊天适配按原生就绪状态交付。"""
+    """在共用 UI 帧消费宿主已发布的消息。"""
     instructions = bytearray.fromhex('9c 60 8bec')  # 保存标志与通用寄存器，EBP 记录原栈。
     instructions.extend(b'\x83\x3d' + struct.pack('<I', profile_ready) + b'\x01\x75\x00')
     skip_unready = len(instructions) - 1
@@ -22,8 +22,6 @@ def build_message_tick(entry, frame_counter, profile_ready, message_polls):
     instructions.extend(b'\x83\x3d' + struct.pack('<I', frame_counter) + b'\x06\x72\x00')
     skip_between_polls = len(instructions) - 1
     instructions.extend(b'\xc7\x05' + struct.pack('<II', frame_counter, 0))
-    dispatch_trap = entry + len(instructions)
-    instructions.append(0xCC)
     instructions.extend(bytes.fromhex('83e4f0'))  # 保持子调用所需的栈对齐。
     for poll_address in message_polls:
         instructions.append(0xE8)
@@ -32,7 +30,7 @@ def build_message_tick(entry, frame_counter, profile_ready, message_polls):
         instructions[displacement] = len(instructions) - displacement - 1
     instructions.extend(bytes.fromhex('8be5 61 9d e9'))
     instructions.extend(struct.pack('<I', (MOVIE_FRAME_TARGET - entry - len(instructions) - 4) & 0xffffffff))
-    return bytes(instructions), dispatch_trap
+    return bytes(instructions)
 
 
 def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=None, name_poll=None, broadcast_completion_poll=None, inventory_polls=()):
