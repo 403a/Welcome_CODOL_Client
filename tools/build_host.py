@@ -3,6 +3,7 @@ import argparse
 import json
 import msvcrt
 import os
+import re
 from importlib.resources import files
 from pathlib import Path
 import shutil
@@ -15,7 +16,12 @@ CLIENT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CLIENT_ROOT / 'src'))
 from codol_rebuild.resources.packed_view import PACKED_READER_FILES
 from codol_rebuild import version_series
-from codol_rebuild.updater import version_number
+
+
+def version_number(tag: str) -> tuple[int, int, int]:
+    if not isinstance(tag, str) or not re.fullmatch(r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', tag):
+        raise ValueError('发行版本号无效')
+    return tuple(map(int, tag[1:].split('.')))
 
 
 def compile_host(build_directory: Path) -> Path:

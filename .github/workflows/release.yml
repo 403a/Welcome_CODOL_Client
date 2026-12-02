@@ -30,27 +30,18 @@ jobs:
       - name: 验证启动参数、发行目录和 Windows 权限
         env:
           PYTHONPATH: ${{ github.workspace }}/src
-        run: python -B -X utf8 -m unittest -v tests.test_host_launch_cli tests.test_host_release tests.test_runtime_cache tests.test_updater
+        run: python -B -X utf8 -m unittest -v tests.test_host_launch_cli tests.test_host_release tests.test_runtime_cache
 
       - name: 编译并运行 EXE 启动预检
         env:
           RELEASE_TAG: ${{ needs.reserve_version.outputs.tag }}
         run: python -B -X utf8 tools/build_host.py --release-tag "$env:RELEASE_TAG" --output "$env:RUNNER_TEMP/CODOL-Windows-x64"
 
-      - name: 编译更新启动器
-        env:
-          PYTHONPATH: ${{ github.workspace }}/src
-        run: |
-          python -m nuitka --mode=onefile --enable-plugin=tk-inter --msvc=latest --assume-yes-for-downloads --windows-console-mode=disable --windows-icon-from-exe=bin/v1649370/codol1649370-offline.exe --output-filename=CODOLLauncher.exe --output-dir="$env:RUNNER_TEMP/launcher-build" tools/launch_updater.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item "$env:RUNNER_TEMP/launcher-build/CODOLLauncher.exe" "$env:RUNNER_TEMP/CODOLLauncher.exe"
-          Copy-Item "$env:RUNNER_TEMP/launcher-build/CODOLLauncher.exe" "$env:RUNNER_TEMP/CODOL-Windows-x64/"
-          [IO.File]::WriteAllText("$env:RUNNER_TEMP/CODOL-Windows-x64/release-commit.txt", $env:GITHUB_SHA)
-
       - name: 生成程序 ZIP 和 SHA-256
         id: archive
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'CODOL-Windows-x64'
+          [System.IO.File]::WriteAllText((Join-Path $package 'release-commit.txt'), $env:GITHUB_SHA)
           foreach ($directory in 'resources', 'workspaces', 'src', 'tests') {
             if (Test-Path -LiteralPath (Join-Path $package $directory)) {
               throw "发行目录含有 $directory"
@@ -67,7 +58,6 @@ jobs:
         with:
           name: windows-release
           path: |
-            ${{ runner.temp }}/CODOLLauncher.exe
             ${{ runner.temp }}/CODOL-Windows-x64.zip
             ${{ runner.temp }}/CODOL-Windows-x64.zip.sha256
           compression-level: 0
@@ -185,7 +175,7 @@ jobs:
             gh release create "$tag" --draft --verify-tag --target "$GITHUB_SHA" --title "CODOL $tag · Windows x64" \
               --notes ""
           fi
-          gh release upload "$tag" CODOLLauncher.exe CODOL-Windows-x64.zip CODOL-Windows-x64.zip.sha256 --clobber
+          gh release upload "$tag" CODOL-Windows-x64.zip CODOL-Windows-x64.zip.sha256 --clobber
           latest_tag=$(jq -r '.latestRelease.tagName // empty' <<< "$state")
           make_latest=true
           if [[ -n "$latest_tag" && "$latest_tag" != "$tag" ]]; then

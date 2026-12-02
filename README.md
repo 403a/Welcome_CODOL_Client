@@ -94,9 +94,9 @@ if ($process.ExitCode -ne 0) { throw "客户端预检失败，退出码 $($proce
 
 ## 启动器检查更新
 
-从 GitHub Release 单独下载 `CODOLLauncher.exe`，放入目标目录后打开，点击“下载最新版”即可将客户端程序安装到同级目录。准备好游戏原包后点击“开始游戏”。后续打开时会在后台检查更新，也可手动检查或直接启动已安装的游戏。
+将单独分发的 C# 启动器 `CODOLLauncher.exe` 放入目标目录后打开，点击“下载安装”即可安装客户端。准备好游戏资源后点击“启动游戏”。后续打开时会自动检查更新，也可点击“检查更新”手动检查。
 
-GitHub 和 R2 都成功发布后，工作流为 GitHub 当前 Latest 版本写入更新清单。安装目录中的 `installed-version.json` 记录已安装版本。启动器本身可通过从新版 ZIP 提取 `CODOLLauncher.exe` 手动升级。
+GitHub 和 R2 都成功发布后，工作流为 GitHub 当前 Latest 版本写入更新清单。安装目录中的 `installed-version.json` 记录已安装的客户端版本。升级启动器时，关闭窗口，再用单独分发的新版 EXE 替换旧文件。
 
 ## 自动发布到 GitHub Releases 和 Cloudflare R2
 
