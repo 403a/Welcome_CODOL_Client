@@ -33,7 +33,7 @@ def build_message_tick(entry, frame_counter, profile_ready, message_polls):
     return bytes(instructions)
 
 
-def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=None, name_poll=None, broadcast_completion_poll=None, inventory_polls=()):
+def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=None, name_poll=None, broadcast_completion_poll=None, inventory_polls=(), login_error_arguments=None):
     """包装既有前端帧；网络等待时立即返回，仅就绪结果进入原生回调。"""
     code, labels, refs, traps = bytearray(), {}, [], {}
     def emit(value): code.extend(bytes.fromhex(value))
@@ -46,7 +46,18 @@ def build_tick(entry, state, ready, preview_entry, room_entries, list_publish=No
     def trap(name):
         emit('8be5'); traps[entry+len(code)] = name; emit('cc')
     emit('8d6424f4'); call(preview_entry); emit('8d64240c 9c60 8bec')
-    emit('833d'); word(ready); emit('01'); branch('0f85', 'done')
+    emit('833d'); word(ready); emit('01')
+    if login_error_arguments is not None:
+        # 登录主电影的 cppShowNotification(msg, priority, type)，FATAL 类型沿用原版退出按钮。
+        branch('0f84', 'profile_ready')
+        emit('833d'); word(login_error_arguments - 4); emit('01'); branch('0f85', 'return')
+        emit('c705'); word(login_error_arguments - 4); word(0)
+        emit('83e4f0 6a03 68'); word(login_error_arguments); emit('6a00 68'); word(0xDD60F0)
+        emit('bf'); word(18); call(0x730570); emit('8be5')
+        branch('e9', 'return')
+        label('profile_ready')
+    else:
+        branch('0f85', 'done')
     # 按前端帧节流，避免每帧跨进程暂停。开始请求时重置计数。
     emit('ff05'); word(state+36)
     emit('833d'); word(state+36); emit('06'); branch('0f82', 'done')

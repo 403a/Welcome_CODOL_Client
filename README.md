@@ -94,9 +94,9 @@ if ($process.ExitCode -ne 0) { throw "客户端预检失败，退出码 $($proce
 
 ## 启动器检查更新
 
-从 GitHub Release 单独下载 `CODOLLauncher.exe`，放入目标目录后打开，点击“下载最新版”即可将客户端程序安装到同级目录。准备好游戏原包后点击“开始游戏”。后续打开时会在后台检查更新，也可手动检查或直接启动已安装的游戏。
+将单独分发的 C# 启动器 `CODOLLauncher.exe` 放入目标目录后打开，点击“下载安装”即可安装客户端。准备好游戏资源后点击“启动游戏”。后续打开时会自动检查更新，也可点击“检查更新”手动检查。
 
-GitHub 和 R2 都成功发布后，工作流为 GitHub 当前 Latest 版本写入更新清单。安装目录中的 `installed-version.json` 记录已安装版本。启动器本身可通过从新版 ZIP 提取 `CODOLLauncher.exe` 手动升级。
+GitHub 和 R2 都成功发布后，工作流为 GitHub 当前 Latest 版本写入更新清单。安装目录中的 `installed-version.json` 记录已安装的客户端版本。升级启动器时，关闭窗口，再用单独分发的新版 EXE 替换旧文件。
 
 ## 自动发布到 GitHub Releases 和 Cloudflare R2
 
@@ -108,11 +108,13 @@ git commit -m "添加 Windows 客户端自动发布流程"
 git push client master
 ```
 
-每次推送到 `master`，GitHub Actions 都会检出这次推送的最后一个提交，在 Windows x64 上运行发行测试并构建程序。构建通过后，工作流按进入发布步骤的顺序分配版本号。当前系列从 `v0.1.0` 起步，之后依次发布 `v0.1.1`、`v0.1.2`。旧提交晚于新提交发布时，新提交的版本保留 **Latest** 标记。
+每次推送到 `master`，GitHub Actions 为提交预留版本标签，然后在 Windows x64 上运行发行测试并构建程序。工作流将同一版本写入 ZIP 内的 `installed-version.json` 和发布清单。客户端登录时上报包内版本。
 
-日常修订只需推送代码。要开启新系列，在提交中把 `src/codol_rebuild/__init__.py` 的 `__version__` 改为起始版本，例如 `0.2.0` 或 `1.0.0`。该系列的首个 Release 就使用这个版本号。[版本配置](src/codol_rebuild/__init__.py)
+开启新系列时，手动修改 `[client]` 下的 `version`，例如 `0.2`。该系列的首包为 `0.2.0`，后续依次为 `0.2.1`、`0.2.2`。正式发布按系列已有标签续号。本地运行 `tools/build_host.py --output` 使用独立的试包计数，保存在 `workspaces/host-build/last-local-version.txt`。源码运行时使用配置系列的起始版本。[版本配置](config/version.ini)
 
-版本预留成功后，GitHub Release 和 Cloudflare R2 两个任务并行下载同一份构建产物，各自校验 SHA-256。R2 只将 ZIP 上传到桶内的 `releases/<版本标签>/`。在仓库 Actions Variables 设置 `R2_BUCKET` 和 `R2_ENDPOINT`，在 Actions Secrets 设置 `R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。
+构建完成后，GitHub Release 和 Cloudflare R2 两个任务并行下载同一份构建产物，各自校验 SHA-256。R2 只将 ZIP 上传到桶内的 `releases/<版本标签>/`。在仓库 Actions Variables 设置 `R2_BUCKET` 和 `R2_ENDPOINT`，在 Actions Secrets 设置 `R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。
+
+登录被拒绝时，游戏在原版“消息”弹窗中显示原因。原版退出按钮显示为“离开”，点击后退出游戏。
 
 遇到临时故障时，在 Actions 中选择 **Re-run failed jobs**。如果工作流已经为该提交预留了版本号，重试会接着发布同一版本。[查看 Actions 运行记录](https://github.com/BeingIsA/Welcome_CODOL_Client/actions/workflows/release.yml)
 

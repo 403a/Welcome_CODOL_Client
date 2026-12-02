@@ -7,10 +7,41 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 
 @unittest.skipUnless(os.name == 'nt', 'Windows 发行包和 NTFS 权限')
 class HostReleaseTests(unittest.TestCase):
+    def test_ci_tag_is_packaged_before_archiving_and_does_not_advance_local_count(self):
+        from codol_rebuild import installed_client_version
+        tool_path = Path(__file__).resolve().parents[1] / 'tools/build_host.py'
+        module_spec = importlib.util.spec_from_file_location('versioned_host_for_test', tool_path)
+        builder = importlib.util.module_from_spec(module_spec)
+        with patch.object(sys, 'path', sys.path.copy()):
+            module_spec.loader.exec_module(builder)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'config').mkdir()
+            (directory / 'config/version.ini').write_text('[client]\nversion=0.2\n', encoding='utf-8')
+            release = directory / 'release'
+            def assemble_fixture(compiled_directory, destination):
+                destination.mkdir()
+                (destination / 'CODOL.exe').write_bytes(b'fixture')
+            with (patch.object(builder, 'CLIENT_ROOT', directory),
+                  patch.object(builder, 'compile_host', return_value=directory),
+                  patch.object(builder, 'assemble_release', side_effect=assemble_fixture),
+                  patch.object(sys, 'argv', [str(tool_path), '--output', str(release), '--release-tag', 'v0.2.10']),
+                  patch('builtins.print')):
+                builder.main()
+            archive_path = directory / 'release.zip'
+            with ZipFile(archive_path, 'w') as archive:
+                for package_file in release.iterdir():
+                    archive.write(package_file, package_file.name)
+            with ZipFile(archive_path) as archive:
+                archive.extractall(directory / 'installed')
+            self.assertEqual(installed_client_version(directory / 'installed'), '0.2.10')
+            self.assertFalse((directory / 'workspaces/host-build/last-local-version.txt').exists())
+
     def test_published_files_and_runtime_receipt_inherit_output_permissions(self):
         from codol_rebuild.platform.win32 import current_sid
 
@@ -33,6 +64,7 @@ class HostReleaseTests(unittest.TestCase):
                 fixture.parent.mkdir(parents=True, exist_ok=True)
                 fixture.write_bytes(b'fixture')
             compiled = root / 'compiled'
+            (client / 'config/version.ini').write_text('[client]\nversion = 0.1\n', encoding='utf-8')
             compiled.mkdir()
             (compiled / 'CODOL.exe').write_bytes(b'fixture')
             output_parent = root / 'outputs'
@@ -55,8 +87,21 @@ class HostReleaseTests(unittest.TestCase):
 
             with self.subTest('程序包清单'):
                 self.assertEqual({path.relative_to(release).as_posix() for path in release.rglob('*')
-                                  if path.is_file()}, {'CODOL.exe', *runtime_files})
+                                  if path.is_file()}, {'CODOL.exe', 'installed-version.json', *runtime_files})
                 self.assertFalse((release / 'resources').exists())
+                from codol_rebuild import installed_client_version
+                self.assertEqual(installed_client_version(release), '0.1.0')
+                build_root = client / 'workspaces/host-build'
+                staged = root / 'staged'
+                staged.mkdir()
+                with self.assertRaises(OSError):
+                    builder.publish_local_build(staged, release, build_root, '0.1')
+                second = root / 'second'
+                builder.publish_local_build(staged, second, build_root, '0.1')
+                self.assertEqual(installed_client_version(second), '0.1.1')
+                staged.mkdir()
+                builder.publish_local_build(staged, root / 'third', build_root, '0.2')
+                self.assertEqual(installed_client_version(root / 'third'), '0.2.0')
             acl_file = root / 'receipt-acl.txt'
 
             def read_acl(path):

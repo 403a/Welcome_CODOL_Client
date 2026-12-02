@@ -74,7 +74,8 @@ def run_session(args, reporter):
             from codol_rebuild.adapters.transport.websocket import WebSocketConnection
             from codol_rebuild.adapters.persistence.server_identity import JsonIdentityStore
             from codol_rebuild.platform.machine_identity import fingerprint
-            gateway = HttpGateway(args.server_url, args.server_timeout)
+            from codol_rebuild import installed_client_version
+            gateway = HttpGateway(args.server_url, args.server_timeout, client_version=installed_client_version(ROOT))
             from codol_rebuild.application.accounts.online_inventory import OnlineInventory
             from codol_rebuild.application.accounts.online_profiles import OnlineProfiles
             inventory_session = OnlineInventory(gateway)

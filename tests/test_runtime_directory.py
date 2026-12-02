@@ -38,6 +38,20 @@ class RuntimeDirectoryTests(unittest.TestCase):
         self.assertEqual(first.path, reused.path)
         self.assertNotEqual(reused.path, self.acquire('b' * 64).path)
 
+    def test_native_log_reuse_preserves_contents_and_rejects_hard_links(self):
+        lease = self.acquire()
+        lease.path.mkdir()
+        resource_setup.prepare_native_log(lease.path)
+        log_path = lease.path / '_co.tlg'
+        log_path.write_bytes(b'native log')
+        resource_setup.prepare_native_log(lease.path)
+        self.assertEqual(log_path.read_bytes(), b'native log')
+        (self.project / 'other-file').hardlink_to(log_path)
+        with patch('codol_rebuild.platform.resource_acl.subprocess.run') as change_label:
+            with self.assertRaisesRegex(ValueError, '硬链接'):
+                resource_setup.prepare_native_log(lease.path)
+            change_label.assert_not_called()
+
     def test_child_retains_lock_after_host_releases_it(self):
         first = self.acquire()
         child = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.readline()'],

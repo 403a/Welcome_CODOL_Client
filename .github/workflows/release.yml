@@ -9,9 +9,9 @@ permissions:
 
 jobs:
   build:
+    needs: reserve_version
     runs-on: windows-2025
     outputs:
-      base_version: ${{ steps.version.outputs.base_version }}
       archive_size: ${{ steps.archive.outputs.size }}
       archive_sha256: ${{ steps.archive.outputs.sha256 }}
     steps:
@@ -24,42 +24,24 @@ jobs:
           python-version: '3.14'
           architecture: x64
 
-      - name: 读取客户端发行版本
-        id: version
-        env:
-          PYTHONPATH: ${{ github.workspace }}/src
-        run: |
-          $baseVersion = python -c "from codol_rebuild import __version__; print(__version__)"
-          if ($LASTEXITCODE -ne 0 -or $baseVersion -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-            throw "客户端发行版本应为三个不带前导零的整数，例如 0.1.0"
-          }
-          "base_version=$baseVersion" >> $env:GITHUB_OUTPUT
-
       - name: 安装构建依赖
         run: python -m pip install -r requirements-build.txt
 
       - name: 验证启动参数、发行目录和 Windows 权限
         env:
           PYTHONPATH: ${{ github.workspace }}/src
-        run: python -B -X utf8 -m unittest -v tests.test_host_launch_cli tests.test_host_release tests.test_runtime_cache tests.test_updater
+        run: python -B -X utf8 -m unittest -v tests.test_host_launch_cli tests.test_host_release tests.test_runtime_cache
 
       - name: 编译并运行 EXE 启动预检
-        run: python -B -X utf8 tools/build_host.py --output "$env:RUNNER_TEMP/CODOL-Windows-x64"
-
-      - name: 编译更新启动器
         env:
-          PYTHONPATH: ${{ github.workspace }}/src
-        run: |
-          python -m nuitka --mode=onefile --enable-plugin=tk-inter --msvc=latest --assume-yes-for-downloads --windows-console-mode=disable --windows-icon-from-exe=bin/v1649370/codol1649370-offline.exe --output-filename=CODOLLauncher.exe --output-dir="$env:RUNNER_TEMP/launcher-build" tools/launch_updater.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item "$env:RUNNER_TEMP/launcher-build/CODOLLauncher.exe" "$env:RUNNER_TEMP/CODOLLauncher.exe"
-          Copy-Item "$env:RUNNER_TEMP/launcher-build/CODOLLauncher.exe" "$env:RUNNER_TEMP/CODOL-Windows-x64/"
-          [IO.File]::WriteAllText("$env:RUNNER_TEMP/CODOL-Windows-x64/release-commit.txt", $env:GITHUB_SHA)
+          RELEASE_TAG: ${{ needs.reserve_version.outputs.tag }}
+        run: python -B -X utf8 tools/build_host.py --release-tag "$env:RELEASE_TAG" --output "$env:RUNNER_TEMP/CODOL-Windows-x64"
 
       - name: 生成程序 ZIP 和 SHA-256
         id: archive
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'CODOL-Windows-x64'
+          [System.IO.File]::WriteAllText((Join-Path $package 'release-commit.txt'), $env:GITHUB_SHA)
           foreach ($directory in 'resources', 'workspaces', 'src', 'tests') {
             if (Test-Path -LiteralPath (Join-Path $package $directory)) {
               throw "发行目录含有 $directory"
@@ -76,7 +58,6 @@ jobs:
         with:
           name: windows-release
           path: |
-            ${{ runner.temp }}/CODOLLauncher.exe
             ${{ runner.temp }}/CODOL-Windows-x64.zip
             ${{ runner.temp }}/CODOL-Windows-x64.zip.sha256
           compression-level: 0
@@ -84,7 +65,6 @@ jobs:
           overwrite: true
 
   reserve_version:
-    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -94,16 +74,20 @@ jobs:
       group: codol-client-version
       queue: max
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: 预留本次提交的版本号
         id: reserve
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          BASE_VERSION: ${{ needs.build.outputs.base_version }}
+          PYTHONPATH: src
         shell: bash
         run: |
-          tag_prefix="v${BASE_VERSION%.*}."
-          next_patch=${BASE_VERSION##*.}
+          series=$(python3 -c "from pathlib import Path; from codol_rebuild import version_series; print(version_series(Path.cwd()))")
+          tag_prefix="v${series}."
+          next_patch=0
           tag=""
           # 发布步骤用轻量标签记录提交与版本的对应关系，失败重跑时可找回原版本。
           gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/$tag_prefix" \
@@ -150,7 +134,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   publish:
-    needs: reserve_version
+    needs: [build, reserve_version]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -191,7 +175,7 @@ jobs:
             gh release create "$tag" --draft --verify-tag --target "$GITHUB_SHA" --title "CODOL $tag · Windows x64" \
               --notes ""
           fi
-          gh release upload "$tag" CODOLLauncher.exe CODOL-Windows-x64.zip CODOL-Windows-x64.zip.sha256 --clobber
+          gh release upload "$tag" CODOL-Windows-x64.zip CODOL-Windows-x64.zip.sha256 --clobber
           latest_tag=$(jq -r '.latestRelease.tagName // empty' <<< "$state")
           make_latest=true
           if [[ -n "$latest_tag" && "$latest_tag" != "$tag" ]]; then
@@ -206,7 +190,7 @@ jobs:
           gh release edit "$tag" --target "$GITHUB_SHA" --draft=false --latest="$make_latest"
 
   publish_r2:
-    needs: reserve_version
+    needs: [build, reserve_version]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

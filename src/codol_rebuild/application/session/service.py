@@ -40,7 +40,10 @@ class OnlineSession:
             return None
         completed = self._pending
         self._pending = None
-        return completed.result()
+        try:
+            return completed.result()
+        except Exception as error:
+            return LoginCompletion(error=OnlineError('LOGIN_FAILED', str(error) or '登录失败'))
 
     def _login(self, username):
         try:

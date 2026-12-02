@@ -68,7 +68,7 @@ class HttpGatewayTests(unittest.TestCase):
                 self.gateway.list_rooms('pl_saved', None)
 
     def setUp(self):
-        self.gateway = HttpGateway('http://127.0.0.1:8080')
+        self.gateway = HttpGateway('http://127.0.0.1:8080', client_version='0.2.10')
         self.gateway._opener = Mock()
 
     def test_login_body_and_player_header(self):
@@ -76,7 +76,8 @@ class HttpGatewayTests(unittest.TestCase):
             'playerId': 'pl_saved', 'displayName': '玩家', 'firstLogin': False}})
         self.gateway.login('fp-test', '玩家', 'pl_saved')
         request = self.gateway._opener.open.call_args.args[0]
-        self.assertEqual(json.loads(request.data), {'fingerprint': 'fp-test', 'username': '玩家', 'playerId': 'pl_saved'})
+        self.assertEqual(json.loads(request.data), {'fingerprint': 'fp-test', 'username': '玩家', 'playerId': 'pl_saved',
+                                                   'clientVersion': '0.2.10'})
         self.gateway._opener.open.return_value = Response({'apiVersion': '1', 'data': {'left': True, 'roomClosed': True}})
         self.gateway.leave('pl_saved', 'rm_test')
         request = self.gateway._opener.open.call_args.args[0]
