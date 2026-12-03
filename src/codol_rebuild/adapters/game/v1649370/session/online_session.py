@@ -44,3 +44,9 @@ class OnlineSessionBridge:
         self.connected(result.data['playerId'], result.data['displayName'])
         checked_write(self.process, self.state + LOGIN, struct.pack('<I', 1))
         self.record({'multiplayer': 'login', 'success': True})
+
+    def poll_disconnect(self):
+        """交付已登录会话的断线提示，由共用电影帧显示原版退出按钮。"""
+        if self.port.poll_disconnect():
+            self.notify('与服务器的连接已断开。')
+            self.record({'multiplayer': 'disconnected'})

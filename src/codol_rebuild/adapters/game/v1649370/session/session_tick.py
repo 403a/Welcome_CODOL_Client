@@ -13,7 +13,7 @@ MOVIE_FRAME_TARGET = 0xBEC840
 MOVIE_FRAME_ORIGINAL = bytes.fromhex('e821006000')
 
 
-def build_message_tick(entry, frame_counter, profile_ready, message_polls):
+def build_message_tick(entry, frame_counter, profile_ready, message_polls, fatal_arguments=None):
     """在共用 UI 帧消费宿主已发布的消息。"""
     instructions = bytearray.fromhex('9c 60 8bec')  # 保存标志与通用寄存器，EBP 记录原栈。
     instructions.extend(b'\x83\x3d' + struct.pack('<I', profile_ready) + b'\x01\x75\x00')
@@ -23,6 +23,39 @@ def build_message_tick(entry, frame_counter, profile_ready, message_polls):
     skip_between_polls = len(instructions) - 1
     instructions.extend(b'\xc7\x05' + struct.pack('<II', frame_counter, 0))
     instructions.extend(bytes.fromhex('83e4f0'))  # 保持子调用所需的栈对齐。
+    if fatal_arguments is not None:
+        # 沿用原生通知包装器对大厅和战斗控制器的选择及战斗界面准备顺序。
+        def call_native(target):
+            instructions.append(0xE8)
+            instructions.extend(struct.pack('<i', target - entry - len(instructions) - 4))
+
+        def skip_if(opcode):
+            instructions.extend((opcode, 0))
+            return len(instructions) - 1
+
+        def resolve(branch):
+            instructions[branch] = len(instructions) - branch - 1
+
+        instructions.extend(b'\x83\x3d' + struct.pack('<I', fatal_arguments - 4) + b'\x01')
+        no_fatal_message = skip_if(0x75)
+        call_native(0x5EE820)  # 当前电影，1 为大厅，2 为战斗。
+        instructions.extend(bytes.fromhex('bf12000000 83f801'))
+        lobby_movie = skip_if(0x74)
+        instructions.extend(bytes.fromhex('83f802'))
+        movie_unavailable = skip_if(0x75)
+        call_native(0x53EC50)
+        instructions.extend(bytes.fromhex('50 6a00'))
+        call_native(0x5F09E0)
+        instructions.extend(bytes.fromhex('83c408 bf13000000'))
+        resolve(lobby_movie)
+        instructions.extend(b'\x6a\x03\x68' + struct.pack('<I', fatal_arguments))
+        instructions.extend(b'\x6a\x00\x68' + struct.pack('<I', 0xDD60F0))
+        call_native(0x730570)
+        instructions.extend(bytes.fromhex('83c410 84c0'))
+        controller_unavailable = skip_if(0x74)
+        instructions.extend(b'\xc7\x05' + struct.pack('<II', fatal_arguments - 4, 0))
+        for branch in (no_fatal_message, movie_unavailable, controller_unavailable):
+            resolve(branch)
     for poll_address in message_polls:
         instructions.append(0xE8)
         instructions.extend(struct.pack('<I', (poll_address - entry - len(instructions) - 4) & 0xffffffff))

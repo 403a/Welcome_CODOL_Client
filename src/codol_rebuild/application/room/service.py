@@ -1,25 +1,21 @@
-"""房间用例编排：后台串行请求、房间状态保存和不确定写入恢复。"""
+"""房间用例编排：串行提交请求，在当前会话内维护成员身份并核对不确定的写入。"""
 from codol_rebuild.application.errors import OnlineError
 import threading
-import logging
 import time
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from codol_rebuild.application.room.contracts import (
-    Completion, Gateway, RoomEventInbox, RoomStateStore, valid_room_id,
+    Completion, Gateway, RoomEventInbox, RoomMembership, valid_room_id,
 )
 from codol_rebuild.application.session.contracts import IdentityRecord
 
 
 class RoomSession:
     """原生线程只提交与消费结果；房间状态只在单个工作线程中改变。"""
-    def __init__(self, gateway: Gateway, store: RoomStateStore, server: str,
-                 inbox: RoomEventInbox | None = None):
-        self._gateway, self._store = gateway, store
-        self._server = server
+    def __init__(self, gateway: Gateway, inbox: RoomEventInbox | None = None):
+        self._gateway = gateway
         self._record = None
-        self._restoring = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='codol-http')
         self._pending = None
         self._closed = False
@@ -44,7 +40,7 @@ class RoomSession:
     def confirmed_room_id(self) -> str | None:
         """仅返回当前身份已确认且没有入离房操作在途的房间。"""
         identity = self._record
-        if (self._closed or self._restoring or self._pending is not None or self._departure_pending is not None
+        if (self._closed or self._pending is not None or self._departure_pending is not None
                 or identity is None
                 or identity.uncertain_create or identity.uncertain_join):
             return None
@@ -215,19 +211,13 @@ class RoomSession:
             return pending.result()
         return None
 
-    def _save(self, record):
-        # 即使磁盘写入失败，仍保留远端已生效的内存事实，供退出补偿使用。
-        self._record = record
-        self._store.save(self._server, record)
-
     def _clear_local_room_record(self):
         """清除自建的服务端房间记录；不发送请求，也不操作原生房间或界面。"""
         # 待交付的快照属于本次入房，重入同一房间号时也要丢弃。
         self._members_pending = None
         self._returning_start_id = None
         self._last_returned_start_id = None
-        self._save(replace(self._record, room_id=None, uncertain_join=False,
-                           uncertain_create=False))
+        self._record = RoomMembership(self._record.player_id)
 
     def poll_event(self) -> Completion | None:
         """统一消费实时消息，按类型交给对应业务处理函数。"""
@@ -272,12 +262,9 @@ class RoomSession:
         return None
 
     def _complete_room_departure(self, event_type, room_id):
-        """串行更新身份记录，持久化失败也不能保留已失效的房间展示。"""
+        """串行清除当前会话的房间归属。"""
         self._is_owner = None
-        try:
-            self._clear_local_room_record()
-        except (OSError, ValueError):
-            logging.getLogger(__name__).exception('被动离房记录保存失败')
+        self._clear_local_room_record()
         return Completion(event_type, data={'roomId': room_id})
 
     def refresh_returned_room(self, room_id: str, start_id: str) -> bool:
@@ -409,17 +396,8 @@ class RoomSession:
         self._executor.submit(self._bind_identity, identity).result()
 
     def _bind_identity(self, identity):
-        self._record = identity
-        # 持久化恢复记录不代表当前已确认归属；替代此前登录任务在途的门控。
-        self._restoring = True
-
-    def restore(self) -> None:
-        """会话启动等待旧房间恢复完成；不登录、不启动连接。"""
-        self._executor.submit(self._restore).result()
-
-    def _restore(self):
-        self._leave()
-        self._restoring = False
+        self._record = RoomMembership(identity.player_id)
+        self._is_owner = None
 
     def _recover_create(self):
         if not self._record.uncertain_create:
@@ -429,11 +407,11 @@ class RoomSession:
             page = self._gateway.list_rooms(self._record.player_id, cursor)
             owned = [room for room in page['rooms'] if room['ownerPlayerId'] == self._record.player_id]
             if owned:
-                self._save(replace(self._record, room_id=owned[0]['roomId'], uncertain_create=False))
+                self._record = replace(self._record, room_id=owned[0]['roomId'], uncertain_create=False)
                 return
             cursor = page['nextCursor']
             if cursor is None:
-                self._save(replace(self._record, uncertain_create=False))
+                self._record = replace(self._record, uncertain_create=False)
                 return
             if cursor in seen:
                 break
@@ -461,7 +439,7 @@ class RoomSession:
         return {'left': True}
 
     def _join(self, room_id, username, password, profile=None):
-        """记录目标后提交加入；响应丢失时查询成员确认，未确认保留退出恢复记录。"""
+        """加入前记录本次目标；响应丢失时查询成员，未知结果留在当前会话内。"""
         if not valid_room_id(room_id):
             raise OnlineError('INVALID_ROOM_ID', '请选择有效房间')
         if self._record.room_id and self._record.room_id != room_id:
@@ -469,13 +447,13 @@ class RoomSession:
         if self._record.uncertain_create:
             raise OnlineError('RECOVERY_REQUIRED', '请先清理上次未确认的房间')
         previous = self._record
-        self._save(replace(previous, room_id=room_id, uncertain_join=True))
+        self._record = replace(previous, room_id=room_id, uncertain_join=True)
         try:
             data = self._gateway.join(previous.player_id, room_id, username, password,
                                       **({'profile': profile} if profile is not None else {}))
         except OnlineError as error:
             if not error.uncertain:
-                self._save(previous)
+                self._record = previous
                 raise
             try:
                 data = self._gateway.room_detail(previous.player_id, room_id)
@@ -486,7 +464,7 @@ class RoomSession:
                                for m in data['members'])):
                 # 请求仍可能在服务端执行，不能因一次查询无成员就删除恢复记录。
                 raise error
-        self._save(replace(self._record, uncertain_join=False))
+        self._record = replace(self._record, uncertain_join=False)
         self._is_owner = data.get('ownerPlayerId') == previous.player_id
         return data
 
@@ -502,16 +480,16 @@ class RoomSession:
                 if type(max_players) is not int or not 1 <= max_players <= 255:
                     raise OnlineError('INVALID_MAX_PLAYERS', '房间人数无效')
                 self._leave()
-                self._save(replace(self._record, uncertain_create=True))
+                self._record = replace(self._record, uncertain_create=True)
                 try:
                     data = self._gateway.create(self._record.player_id, username,
                                                 max_players, password, settings, room_name=room_name,
                                                 **({'profile': profile} if profile is not None else {}))
                 except OnlineError as error:
                     if not error.uncertain:
-                        self._save(replace(self._record, uncertain_create=False))
+                        self._record = replace(self._record, uncertain_create=False)
                     raise
-                self._save(replace(self._record, room_id=data['roomId'], uncertain_create=False))
+                self._record = replace(self._record, room_id=data['roomId'], uncertain_create=False)
                 self._is_owner = True
             if operation in ('create', 'join'):
                 self._load_profiles(data, self._record.player_id)
@@ -541,18 +519,14 @@ class RoomSession:
         except (OSError, ValueError) as error:
             return Completion('settings', error=OnlineError('LOCAL_IDENTITY_ERROR', str(error)))
 
-    def close(self) -> None:
-        """进程结束后等待有限网络请求收尾；离房失败保留磁盘恢复标记。"""
-        if self._closed:
-            return
+    def disconnect(self) -> None:
+        """立即使旧房间归属失效，不等待网络或发送离房请求。"""
         self._closed = True
         self._discard_profile_updates()
         self.cancel_list()
-        def cleanup():
-            if self._record is not None:
-                self._leave()
-        future = self._executor.submit(cleanup)
-        try:
-            future.result()
-        finally:
-            self._executor.shutdown(wait=True)
+
+    def close(self) -> None:
+        """等已提交的房间请求完成；关闭大厅连接后由服务端退房。"""
+        self.disconnect()
+        self._executor.shutdown(wait=True)
+        self._record = None

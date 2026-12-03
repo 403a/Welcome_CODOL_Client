@@ -57,7 +57,7 @@ class OnlineInventoryTests(unittest.TestCase):
         self.assertEqual(crate_arguments[:2], ('pl_test', 60216))
         self.assertNotEqual(purchase_arguments[2], crate_arguments[2])
 
-    def test_inventory_load_failure_stops_login_before_realtime_and_room_restore(self):
+    def test_inventory_load_failure_stops_login_before_realtime_and_room_binding(self):
         gateway, store, rooms, realtime = Mock(), Mock(), Mock(), Mock()
         store.load.return_value = None
         gateway.login.return_value = {'playerId': 'pl_test', 'displayName': '仓库验收'}
@@ -71,7 +71,7 @@ class OnlineInventoryTests(unittest.TestCase):
             self.assertIsNone(inventory.initial_snapshot)
             gateway.inventory.assert_called_once_with('pl_test')
             realtime.start.assert_not_called()
-            rooms.restore.assert_not_called()
+            rooms.bind_identity.assert_not_called()
             self.assertEqual(store.save.call_args.args[1].player_id, 'pl_test')
         finally:
             online.close()

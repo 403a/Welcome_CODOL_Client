@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import capstone
 
 from codol_rebuild.application.room.service import RoomSession
-from codol_rebuild.application.session.contracts import IdentityRecord
+from codol_rebuild.application.room.contracts import RoomMembership
 from codol_rebuild.adapters.transport.http import HttpGateway
 from codol_rebuild.adapters.game.v1649370.rooms import member_profile
 from test_refactor_equivalence import MemoryProcess
@@ -23,8 +23,8 @@ from test_member_profile import sample_profile
 class ProfileUpdateSessionTests(unittest.TestCase):
     def setUp(self):
         self.gateway = Mock()
-        self.session = RoomSession(self.gateway, Mock(), 'http://localhost')
-        self.session._record = IdentityRecord('pl_me', 'rm_test')
+        self.session = RoomSession(self.gateway)
+        self.session._record = RoomMembership('pl_me', 'rm_test')
 
     def tearDown(self):
         self.session.close()
@@ -64,7 +64,7 @@ class ProfileUpdateSessionTests(unittest.TestCase):
                          [{'selection': 1}, {'selection': 3}])
 
     def test_create_enables_upload_and_failed_leave_keeps_upload_available(self):
-        self.session._record = IdentityRecord('pl_me')
+        self.session._record = RoomMembership('pl_me')
         self.gateway.create.return_value = {'roomId': 'rm_test', 'ownerPlayerId': 'pl_me',
                                             'members': [{'playerId': 'pl_me'}]}
         self.assertTrue(self.session.begin('create', '玩家', profile=sample_profile()))

@@ -83,7 +83,7 @@ class DeferredNameBridgeTests(unittest.TestCase):
         gateway.login.return_value = {'playerId': 'pl_test', 'displayName': '服务端昵称'}
         store = Mock()
         store.load.return_value = None
-        rooms = RoomSession(gateway, store, 'http://localhost')
+        rooms = RoomSession(gateway)
         session = OnlineSession(gateway, store, 'http://localhost', 'fingerprint', rooms)
         self.addCleanup(session.close)
         self.assertTrue(session.begin_login('旧本地昵称'))

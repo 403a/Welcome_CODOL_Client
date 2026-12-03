@@ -10,7 +10,7 @@ from unittest.mock import Mock
 from codol_rebuild.adapters.game.v1649370.rooms import room_member_menu as menu
 from codol_rebuild.adapters.game.v1649370.session import ui_movie
 from codol_rebuild.application.room.service import RoomSession
-from codol_rebuild.application.session.contracts import IdentityRecord
+from codol_rebuild.application.room.contracts import RoomMembership
 from codol_rebuild.adapters.transport.http import HttpGateway
 from test_refactor_equivalence import MemoryProcess
 
@@ -181,8 +181,8 @@ class MenuTests(unittest.TestCase):
         gateway._request.assert_called_once_with('POST','/api/v1/rooms/rm_a/kick',{'targetPlayerId':'pl_other'},'pl_me')
 
     def test_service_delegates_permissions_without_readback_and_delivers_results(self):
-        gateway=Mock();session=RoomSession(gateway, Mock(), 'http://localhost')
-        session._record=IdentityRecord('pl_me','rm_a');session._is_owner=True
+        gateway=Mock();session=RoomSession(gateway)
+        session._record=RoomMembership('pl_me','rm_a');session._is_owner=True
         data={'roomId':'rm_a','members':[{'playerId':'pl_me'}]}
         gateway.kick.side_effect=OnlineError('NETWORK','回包丢失',uncertain=True)
         gateway.room_detail.return_value=data;gateway.member_profile.return_value={}
@@ -201,7 +201,7 @@ class MenuTests(unittest.TestCase):
             gateway.kick.side_effect=None;gateway.kick.return_value=data
             self.assertIsNone(session._execute_kick('rm_a','pl_other').error)
             self.assertTrue(session.begin_kick('rm_a','pl_other'));session._kick_pending.result(timeout=3)
-            session._record=IdentityRecord('pl_me')
+            session._record=RoomMembership('pl_me')
             self.assertEqual(session.poll_kick().operation,'kick')
         finally:
             session._record=None;session.close()

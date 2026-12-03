@@ -18,11 +18,12 @@ class NumericRoomIdTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _identifier(value, 'rm')
 
-    def test_numeric_recovery_roundtrip(self):
+    def test_existing_identity_ignores_numeric_room(self):
         root = Path(__file__).resolve().parents[2]/'verification/client/workspaces/test-temp'
         root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=root) as folder:
             store = JsonIdentityStore(Path(folder)/'identity.json')
-            record = IdentityRecord('pl_player', '9223372036854775807', uncertain_join=True)
+            store.path.write_text('{"player_id": "pl_player", "room_id": "9223372036854775807"}')
+            record = IdentityRecord('pl_player')
             store.save('http://localhost:8080', record)
             self.assertEqual(store.load('http://localhost:8080'), record)

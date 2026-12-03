@@ -10,7 +10,7 @@ import pefile
 
 from codol_rebuild.application.chat.service import ChatSession
 from codol_rebuild.application.realtime.dispatch import EventInbox, RealtimeDispatcher
-from codol_rebuild.application.session.contracts import IdentityRecord
+from codol_rebuild.application.room.contracts import RoomMembership
 from codol_rebuild.application.room.service import RoomSession
 from codol_rebuild.adapters.game.v1649370.chat import chat, chat_message
 from codol_rebuild.adapters.game.v1649370.rooms.room_session_bridge import RoomSessionBridge
@@ -78,9 +78,9 @@ class ChatTests(unittest.TestCase):
         self.assertIsNone(session.poll_message(None))
 
     def test_room_identity_during_login_join_leave_or_departure_is_not_confirmed(self):
-        session = RoomSession(Mock(), Mock(), 'http://localhost')
+        session = RoomSession(Mock())
         try:
-            identity = IdentityRecord('pl_self', '10')
+            identity = RoomMembership('pl_self', '10')
             session._record = identity
             self.assertEqual(session.confirmed_room_id(), '10')
             for field in ('uncertain_create', 'uncertain_join'):

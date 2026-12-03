@@ -13,13 +13,13 @@ class EventSource(Protocol):
 class RealtimeStatus(Enum):
     """实时连接状态；供应用层感知断线与身份失效。"""
     CONNECTED = 'connected'
-    RECONNECTING = 'reconnecting'
+    DISCONNECTED = 'disconnected'
     INVALIDATED = 'invalidated'
     CLOSED = 'closed'
 
 
 class RealtimeConnection(Protocol):
-    """实时连接生命周期端口；实现负责接收、保活和断线重连。"""
+    """实时连接生命周期端口；实现负责接收、保活和断线报告。"""
     def start(self, player_id: str, fingerprint: str) -> None:
         """建立首次连接，失败抛出联机错误；同一身份重复调用不重建连接。
 
@@ -28,7 +28,7 @@ class RealtimeConnection(Protocol):
         ...
 
     def close(self) -> None:
-        """停止重连并释放连接及后台线程。"""
+        """主动关闭连接并释放后台线程。"""
         ...
 
     def status(self) -> RealtimeStatus:

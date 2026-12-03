@@ -1,4 +1,4 @@
-"""实时连接回归：真实握手、掉线重连、登录门控和退出清理。"""
+"""实时连接回归：真实握手、断线终止、登录门控和退出清理。"""
 from codol_rebuild.application.errors import OnlineError
 import threading
 import json
@@ -125,15 +125,14 @@ class RealtimeTests(unittest.TestCase):
         from websockets.exceptions import ConnectionClosedOK
         client = WebSocketConnection('http://localhost')
         entered, release = threading.Event(), threading.Event()
-        first_connection, second_connection = Mock(), Mock()
+        first_connection = Mock()
         def first_receive(timeout):
             entered.set()
             if not release.wait(3):
                 raise AssertionError('测试接收未释放')
             raise ConnectionClosedOK(None, None)
         first_connection.recv.side_effect = first_receive
-        second_connection.recv.side_effect = TimeoutError
-        client._connect = Mock(side_effect=[first_connection, second_connection])
+        client._connect = Mock(return_value=first_connection)
         try:
             client.start('pl_test', 'fp')
             self.assertTrue(entered.wait(2))
@@ -141,33 +140,21 @@ class RealtimeTests(unittest.TestCase):
             release.set()
             wait_for(lambda: first_connection.close.called)
             client.send_message({'text': '离线消息'})
-            wait_for(lambda: client._connect.call_count == 2)
-            connection_events = []
-            def received_reconnect():
-                message = client.poll_event()
-                if message is not None:
-                    connection_events.append(message)
-                return bool(connection_events)
-            wait_for(received_reconnect)
-            self.assertEqual(connection_events, [{'type': 'realtime_reconnected', 'payload': {}}])
-
-            wait_for(lambda: client.status() == RealtimeStatus.CONNECTED)
-            client.send_message({'text': '新连接消息'})
-            wait_for(lambda: second_connection.send.called)
+            wait_for(lambda: not client._thread.is_alive())
+            self.assertEqual(client.status(), RealtimeStatus.DISCONNECTED)
+            client._connect.assert_called_once()
             first_connection.send.assert_not_called()
-            self.assertEqual([json.loads(call.args[0]) for call in second_connection.send.call_args_list],
-                             [{'text': '新连接消息'}])
         finally:
             release.set()
             client.close()
 
     def test_application_dispatch_separates_receiving_from_settings_handling(self):
-        from codol_rebuild.application.session.contracts import IdentityRecord
+        from codol_rebuild.application.room.contracts import RoomMembership
         realtime = Mock()
-        session = RoomSession(Mock(), Mock(), 'http://localhost', realtime)
+        session = RoomSession(Mock(), realtime)
         payload = {'roomId': 'rm_test', 'settings': {'mode': 'td'}}
         try:
-            session._record = IdentityRecord('pl_test', room_id='rm_test')
+            session._record = RoomMembership('pl_test', room_id='rm_test')
             result = session._handle_room_settings_updated(payload)
             self.assertEqual(result.data, payload)
             realtime.poll_event.assert_not_called()
@@ -185,7 +172,7 @@ class RealtimeTests(unittest.TestCase):
 
     def test_idle_connection_delivers_settings_in_received_order(self):
         from codol_rebuild.application.realtime.dispatch import EventInbox, RealtimeDispatcher
-        from codol_rebuild.application.session.contracts import IdentityRecord
+        from codol_rebuild.application.room.contracts import RoomMembership
         messages = [{'type': 'room_settings_updated', 'payload': {
             'roomId': 'rm_test', 'revision': revision, 'settings': {'mode': mode}}}
             for revision, mode in ((7, 'td'), (6, 'dm'))]
@@ -204,8 +191,8 @@ class RealtimeTests(unittest.TestCase):
             inbox = EventInbox()
             dispatcher = RealtimeDispatcher(client)
             dispatcher.register(('room_settings_updated',), inbox)
-            session = RoomSession(Mock(), Mock(), 'http://localhost', inbox)
-            session._record = IdentityRecord('pl_test', room_id='rm_test')
+            session = RoomSession(Mock(), inbox)
+            session._record = RoomMembership('pl_test', room_id='rm_test')
             try:
                 client.start('pl_test', 'fp')
                 received = []
@@ -219,7 +206,7 @@ class RealtimeTests(unittest.TestCase):
                 self.assertEqual(received, [m['payload'] for m in messages])
                 session._gateway.room_detail.assert_not_called()
                 session._gateway.update_settings.assert_not_called()
-                session._record = IdentityRecord('pl_test')
+                session._record = RoomMembership('pl_test')
                 client._events.put(messages[0])
                 self.assertIsNone(session.poll_event())
             finally:
@@ -229,18 +216,6 @@ class RealtimeTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(3)
 
-    def test_close_interrupts_reconnect_wait(self):
-        from websockets.exceptions import ConnectionClosedOK
-        client = WebSocketConnection('http://localhost')
-        connection = Mock()
-        connection.recv.side_effect = ConnectionClosedOK(None, None)
-        client._connect = Mock(return_value=connection)
-        client.start('pl_test', 'fp +&中文')
-        wait_for(lambda: connection.close.called)
-        client.close()
-        self.assertEqual(client._connect.call_count, 1)
-        self.assertFalse(client._thread.is_alive())
-
     def test_first_connection_failure_does_not_start_thread(self):
         client = WebSocketConnection('http://localhost')
         client._connect = Mock(side_effect=OSError('offline'))
@@ -249,7 +224,7 @@ class RealtimeTests(unittest.TestCase):
         self.assertIsNone(client._thread)
         client.close()
 
-    def test_connect_reconnect_and_close(self):
+    def test_server_close_ends_connection_without_a_second_handshake(self):
         connections = []
         paths = []
         def handler(connection):
@@ -269,8 +244,11 @@ class RealtimeTests(unittest.TestCase):
                 wait_for(lambda: len(connections) == 1)
                 client.start('pl_test', 'fp +&中文')
                 connections[0].close(code=1012)
-                wait_for(lambda: len(connections) == 2)
-                self.assertEqual(paths, ['/ws?playerId=pl_test&machine_code=fp+%2B%26%E4%B8%AD%E6%96%87'] * 2)
+                wait_for(lambda: not client._thread.is_alive())
+                self.assertEqual(client.status(), RealtimeStatus.DISCONNECTED)
+                with self.assertRaises(OnlineError):
+                    client.start('pl_test', 'fp +&中文')
+                self.assertEqual(paths, ['/ws?playerId=pl_test&machine_code=fp+%2B%26%E4%B8%AD%E6%96%87'])
             finally:
                 client.close()
             wait_for(lambda: connections[-1].close_code is not None)
@@ -309,36 +287,29 @@ class RealtimeTests(unittest.TestCase):
             server.shutdown()
             thread.join(3)
 
-    def test_disconnect_without_identity_rejection_reconnects(self):
-        connections = []
-        def handler(connection):
-            connections.append(connection)
-            try:
-                for message in connection:
-                    pass
-            except ConnectionClosed:
-                pass
-        with serve(handler, '127.0.0.1', 0) as server:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            client = WebSocketConnection('http://127.0.0.1:' + str(server.socket.getsockname()[1]))
-            try:
-                client.start('pl_test', 'fp +&中文')
-                wait_for(lambda: len(connections) == 1)
-                connections[0].close(code=1012)
-                wait_for(lambda: len(connections) == 2)
-                self.assertEqual(client.status(), RealtimeStatus.CONNECTED)
-            finally:
-                client.close()
-            server.shutdown()
-            thread.join(3)
+    def test_logged_in_session_reports_disconnect_once(self):
+        for final_status in (RealtimeStatus.DISCONNECTED, RealtimeStatus.INVALIDATED, RealtimeStatus.CLOSED):
+            with self.subTest(status=final_status):
+                gateway, store, realtime = Mock(), Mock(), Mock()
+                store.load.return_value = None
+                gateway.login.return_value = {'playerId': 'pl_test', 'displayName': '测试'}
+                session = OnlineSession(gateway, store, 'http://localhost', 'fp', Mock(), realtime)
+                try:
+                    realtime.status.return_value = final_status
+                    self.assertFalse(session.poll_disconnect())
+                    self.assertTrue(session.begin_login('测试'))
+                    wait_for(lambda: session.poll_login() is not None)
+                    self.assertEqual(session.poll_disconnect(), final_status != RealtimeStatus.CLOSED)
+                    self.assertFalse(session.poll_disconnect())
+                finally:
+                    session.close()
 
     def test_failed_handshake_prevents_login_and_retry_preserves_identity(self):
         gateway, store, realtime = Mock(), Mock(), Mock()
         store.load.return_value = None
         gateway.login.return_value = {'playerId': 'pl_test', 'displayName': '测试'}
         realtime.start.side_effect = [OnlineError('WS_CONNECT_FAILED', '失败'), None]
-        rooms = RoomSession(gateway, store, 'http://localhost')
+        rooms = RoomSession(gateway)
         session = OnlineSession(gateway, store, 'http://localhost', 'fp', rooms, realtime)
         def login():
             session.begin_login('测试')
@@ -356,8 +327,8 @@ class RealtimeTests(unittest.TestCase):
             self.assertEqual(gateway.login.call_args.args[-1], 'pl_test')
             gateway.leave.side_effect = OnlineError('NETWORK_ERROR', '失败')
             rooms._record = replace(rooms._record, room_id='rm_test')
-            with self.assertRaises(OnlineError):
-                session.close()
+            session.close()
+            gateway.leave.assert_not_called()
             realtime.close.assert_called_once()
         finally:
             session.close()

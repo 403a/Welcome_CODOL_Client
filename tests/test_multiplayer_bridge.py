@@ -102,6 +102,37 @@ class SettingsChannelPort:
 
 
 class MultiplayerBridgeTests(unittest.TestCase):
+    def test_initial_snapshot_preserves_native_member_pointers(self):
+        """建房和入房都要保留原生成员对象及相邻空槽的析构指针。"""
+        for operation, member_count in (('create', 1), ('join', 7)):
+            with self.subTest(operation=operation):
+                memory, adapter, data, room, session = self.join_fixture()
+                if operation == 'create':
+                    data = created_snapshot()
+                else:
+                    for index in range(2, member_count):
+                        data['members'].append({'playerId': f'pl_{index}', 'displayName': f'玩家{index}'})
+                    data.update(maxPlayers=member_count, playerCount=member_count)
+                memory.word(room+0x1C, session)
+                memory.word(session+0x25C8, room)
+                memory.write(session, b'\x01')
+                adapter.pending = (operation, room, session)
+                adapter._prepare_join_snapshot(data, joining=False)
+                pointer_addresses = [session+0x3C+index*0x60 for index in range(member_count+1)]
+                native_pointer = struct.pack('<I', 0xD5A0BC)
+                for address in pointer_addresses:
+                    memory.write(address, native_pointer)
+
+                adapter._publish_join_snapshot()
+
+                self.assertEqual([memory.read(address, 4) for address in pointer_addresses],
+                                 [native_pointer] * len(pointer_addresses))
+                self.assertEqual(memory.read(session+0x18, 4), struct.pack('<I', member_count))
+                for index, member in enumerate(adapter.join_snapshot[1]):
+                    nickname = member['displayName'].encode('utf-8').ljust(64, b'\0')
+                    self.assertEqual(memory.read(session+0x48+index*0x60, 64), nickname)
+                    self.assertEqual(memory.read(room+0xE370+index*0x1D0, 64), nickname)
+
     def test_chinese_member_name_survives_session_to_list_refresh(self):
         """入房和成员回显后，会话摘要回填不得破坏列表 UTF-8。"""
         memory, adapter, data, room, session = self.join_fixture()
