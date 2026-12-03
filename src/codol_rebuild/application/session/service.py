@@ -1,6 +1,5 @@
-"""联机会话编排：身份获取、WS 首次握手、房间恢复和退出顺序。"""
+"""联机会话编排：身份获取、WS 首次握手、大厅登录和退出顺序。"""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from codol_rebuild.application.errors import OnlineError
 from codol_rebuild.application.session.contracts import (
     IdentityRecord, IdentityStore, LoginGateway, LoginCompletion, RoomLifecycle,
@@ -55,6 +54,7 @@ class OnlineSession:
         if self._realtime.status() not in (RealtimeStatus.DISCONNECTED, RealtimeStatus.INVALIDATED):
             return False
         self._awaiting_disconnect = False
+        self._rooms.disconnect()
         return True
 
     def _login(self, username):
@@ -64,10 +64,7 @@ class OnlineSession:
             data = self._gateway.login(self._fingerprint, username, player_id)
             # 沿用原流程：保存或握手失败后也不创建替代身份。
             self._player_id = data['playerId']
-            identity = (replace(saved_identity, player_id=data['playerId']) if saved_identity
-                        else IdentityRecord(data['playerId']))
-            # 先交接确认身份，保证保存/握手失败后退出仍能清理既有房间。
-            self._rooms.bind_identity(identity)
+            identity = IdentityRecord(data['playerId'])
             self._store.save(self._server, identity)
             if self._inventory is not None:
                 self._inventory.load_for_login(identity.player_id)
@@ -75,7 +72,7 @@ class OnlineSession:
                 self._profiles.load_for_login(identity.player_id, data['displayName'])
             if self._realtime is not None:
                 self._realtime.start(identity.player_id, self._fingerprint)
-            self._rooms.restore()
+            self._rooms.bind_identity(identity)
             return LoginCompletion(data={'playerId': identity.player_id, 'displayName': data['displayName']})
         except OnlineError as error:
             return LoginCompletion(error=error)
@@ -83,7 +80,7 @@ class OnlineSession:
             return LoginCompletion(error=OnlineError('LOCAL_IDENTITY_ERROR', str(error)))
 
     def close(self) -> None:
-        """等登录完成，再离房，最后关闭 WS；任何清理失败都释放线程。"""
+        """等在途登录和房间请求完成，最后关闭 WS；任何清理失败都释放线程。"""
         if self._closed:
             return
         self._closed = True

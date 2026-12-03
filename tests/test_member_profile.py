@@ -119,16 +119,16 @@ class MemberProfileTests(unittest.TestCase):
         self.assertEqual(pe.get_data(0x7F8F3D-0x400000, 3), bytes.fromhex('c20800'))
 
     def test_member_notification_delivers_broadcast_profiles_without_queries(self):
-        from codol_rebuild.application.session.contracts import IdentityRecord
+        from codol_rebuild.application.room.contracts import RoomMembership
         from codol_rebuild.application.room.service import RoomSession
         gateway, inbox = Mock(), Mock()
         payload = {'roomId': 'rm_test', 'ownerPlayerId': 'pl_b', 'resetReadyPlayerIds': ['pl_a'], 'members': [
             {'playerId': 'pl_a', 'profile': sample_profile()},
             {'playerId': 'pl_b', 'profile': sample_profile()}]}
         inbox.poll_event.return_value = {'type': 'room_members_updated', 'payload': payload}
-        session = RoomSession(gateway, Mock(), 'http://localhost', inbox)
+        session = RoomSession(gateway, inbox)
         self.addCleanup(session.close)
-        session._record = IdentityRecord('pl_a', 'rm_test')
+        session._record = RoomMembership('pl_a', 'rm_test')
         self.assertIsNone(session.poll_event())
         session._members_pending.result(timeout=5)
         result = session.poll_event()
@@ -138,16 +138,16 @@ class MemberProfileTests(unittest.TestCase):
         gateway.member_profile.assert_not_called()
 
     def test_other_room_membership_refresh_is_discarded(self):
-        from codol_rebuild.application.session.contracts import IdentityRecord
+        from codol_rebuild.application.room.contracts import RoomMembership
         from codol_rebuild.application.room.service import RoomSession
         gateway, inbox = Mock(), Mock()
         inbox.poll_event.return_value = {'type': 'room_members_updated', 'payload': {'roomId': 'rm_test'}}
-        session = RoomSession(gateway, Mock(), 'http://localhost', inbox)
+        session = RoomSession(gateway, inbox)
         self.addCleanup(session.close)
         for current_room in ('rm_other', None):
-            session._record = IdentityRecord('pl_a', current_room)
+            session._record = RoomMembership('pl_a', current_room)
             self.assertIsNone(session.poll_event())
-        session._record = IdentityRecord('pl_new', 'rm_test')
+        session._record = RoomMembership('pl_new', 'rm_test')
         payload = {'roomId': 'rm_test', 'ownerPlayerId': 'pl_old', 'members': [{'playerId': 'pl_old'}]}
         inbox.poll_event.return_value = {'type': 'room_members_updated', 'payload': payload}
         self.assertIsNone(session.poll_event())

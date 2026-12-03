@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from codol_rebuild.adapters.game.v1649370.rooms.room import RoomTeamBridge
 from codol_rebuild.application.room.contracts import Completion
-from codol_rebuild.application.session.contracts import IdentityRecord
+from codol_rebuild.application.room.contracts import RoomMembership
 from codol_rebuild.application.room.service import RoomSession
 from codol_rebuild.adapters.transport.http import HttpGateway
 from test_refactor_equivalence import MemoryProcess
@@ -75,7 +75,7 @@ class TeamSessionTests(unittest.TestCase):
     def test_member_snapshot_consumption_keeps_request_order(self):
         from concurrent.futures import Future
         realtime = Mock()
-        session = RoomSession(Mock(), Mock(), 'http://server', realtime)
+        session = RoomSession(Mock(), realtime)
         self.addCleanup(session._executor.shutdown)
         session._kick_pending = Future()
         self.assertFalse(session.begin_change_team('rm_test', 'spectator'))
@@ -88,9 +88,9 @@ class TeamSessionTests(unittest.TestCase):
     def test_failure_once_and_channel_released(self):
         gateway = Mock()
         gateway.change_team.side_effect = OnlineError('ROOM_TEAM_FULL', '满员')
-        session = RoomSession(gateway, Mock(), 'http://server')
+        session = RoomSession(gateway)
         self.addCleanup(session._executor.shutdown)
-        session._record = IdentityRecord('pl_me', 'rm_test')
+        session._record = RoomMembership('pl_me', 'rm_test')
         self.assertTrue(session.begin_change_team('rm_test', 'spectator'))
         session._team_pending.result(timeout=5)
         self.assertFalse(session.begin_change_team('rm_test', 'spectator'))

@@ -97,7 +97,7 @@ def run_session(args, reporter):
                 HttpGateway(args.server_url, args.server_timeout), broadcast_inbox,
                 lambda: realtime_connection.status().value == 'connected')
             identity_store = JsonIdentityStore(args.server_identity)
-            multiplayer = RoomSession(gateway, identity_store, gateway.server, inbox=room_inbox)
+            multiplayer = RoomSession(gateway, inbox=room_inbox)
             from codol_rebuild.application.matches.service import MatchSession
             match_inbox = EventInbox()
             realtime_dispatcher.register(('room_start_updated', 'room_countdown_updated'), match_inbox)

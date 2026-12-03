@@ -149,12 +149,12 @@ class RealtimeTests(unittest.TestCase):
             client.close()
 
     def test_application_dispatch_separates_receiving_from_settings_handling(self):
-        from codol_rebuild.application.session.contracts import IdentityRecord
+        from codol_rebuild.application.room.contracts import RoomMembership
         realtime = Mock()
-        session = RoomSession(Mock(), Mock(), 'http://localhost', realtime)
+        session = RoomSession(Mock(), realtime)
         payload = {'roomId': 'rm_test', 'settings': {'mode': 'td'}}
         try:
-            session._record = IdentityRecord('pl_test', room_id='rm_test')
+            session._record = RoomMembership('pl_test', room_id='rm_test')
             result = session._handle_room_settings_updated(payload)
             self.assertEqual(result.data, payload)
             realtime.poll_event.assert_not_called()
@@ -172,7 +172,7 @@ class RealtimeTests(unittest.TestCase):
 
     def test_idle_connection_delivers_settings_in_received_order(self):
         from codol_rebuild.application.realtime.dispatch import EventInbox, RealtimeDispatcher
-        from codol_rebuild.application.session.contracts import IdentityRecord
+        from codol_rebuild.application.room.contracts import RoomMembership
         messages = [{'type': 'room_settings_updated', 'payload': {
             'roomId': 'rm_test', 'revision': revision, 'settings': {'mode': mode}}}
             for revision, mode in ((7, 'td'), (6, 'dm'))]
@@ -191,8 +191,8 @@ class RealtimeTests(unittest.TestCase):
             inbox = EventInbox()
             dispatcher = RealtimeDispatcher(client)
             dispatcher.register(('room_settings_updated',), inbox)
-            session = RoomSession(Mock(), Mock(), 'http://localhost', inbox)
-            session._record = IdentityRecord('pl_test', room_id='rm_test')
+            session = RoomSession(Mock(), inbox)
+            session._record = RoomMembership('pl_test', room_id='rm_test')
             try:
                 client.start('pl_test', 'fp')
                 received = []
@@ -206,7 +206,7 @@ class RealtimeTests(unittest.TestCase):
                 self.assertEqual(received, [m['payload'] for m in messages])
                 session._gateway.room_detail.assert_not_called()
                 session._gateway.update_settings.assert_not_called()
-                session._record = IdentityRecord('pl_test')
+                session._record = RoomMembership('pl_test')
                 client._events.put(messages[0])
                 self.assertIsNone(session.poll_event())
             finally:
@@ -309,7 +309,7 @@ class RealtimeTests(unittest.TestCase):
         store.load.return_value = None
         gateway.login.return_value = {'playerId': 'pl_test', 'displayName': '测试'}
         realtime.start.side_effect = [OnlineError('WS_CONNECT_FAILED', '失败'), None]
-        rooms = RoomSession(gateway, store, 'http://localhost')
+        rooms = RoomSession(gateway)
         session = OnlineSession(gateway, store, 'http://localhost', 'fp', rooms, realtime)
         def login():
             session.begin_login('测试')
@@ -327,8 +327,8 @@ class RealtimeTests(unittest.TestCase):
             self.assertEqual(gateway.login.call_args.args[-1], 'pl_test')
             gateway.leave.side_effect = OnlineError('NETWORK_ERROR', '失败')
             rooms._record = replace(rooms._record, room_id='rm_test')
-            with self.assertRaises(OnlineError):
-                session.close()
+            session.close()
+            gateway.leave.assert_not_called()
             realtime.close.assert_called_once()
         finally:
             session.close()

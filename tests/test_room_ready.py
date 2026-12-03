@@ -4,7 +4,7 @@ import struct
 from concurrent.futures import Future
 from unittest.mock import Mock
 
-from codol_rebuild.application.session.contracts import IdentityRecord
+from codol_rebuild.application.room.contracts import RoomMembership
 from codol_rebuild.application.room.service import RoomSession
 from codol_rebuild.application.realtime.dispatch import EventInbox
 from codol_rebuild.adapters.transport.http import HttpGateway
@@ -16,9 +16,9 @@ from test_refactor_equivalence import MemoryProcess
 class ReadySessionTests(unittest.TestCase):
     def test_member_submits_ready_without_match_information(self):
         gateway = Mock()
-        session = RoomSession(gateway, Mock(), 'http://server')
+        session = RoomSession(gateway)
         self.addCleanup(session._executor.shutdown)
-        session._record = IdentityRecord('late')
+        session._record = RoomMembership('late')
         room_id = 'rm_started'
         joined = {'roomId': room_id, 'ownerPlayerId': 'owner',
                   'members': [{'playerId': 'late', 'readyState': False}]}
@@ -41,9 +41,9 @@ class ReadySessionTests(unittest.TestCase):
         realtime.poll_event.return_value = {'type': 'room_members_updated', 'payload': payload}
         gateway = Mock()
         gateway.room_detail.return_value = payload
-        session = RoomSession(gateway, Mock(), 'http://server', realtime)
+        session = RoomSession(gateway, realtime)
         self.addCleanup(session.close)
-        session._record = IdentityRecord('pl_a', 'rm_test')
+        session._record = RoomMembership('pl_a', 'rm_test')
         session._ready_pending = Future()
         session._ready_pending.set_result(Completion('change_ready', data={'roomId': 'rm_test'}))
         self.assertIsNone(session.poll_event())
@@ -66,9 +66,9 @@ class ReadySessionTests(unittest.TestCase):
         member_event = {'type': 'room_members_updated', 'payload': previous}
         inbox = EventInbox()
         inbox.receive(member_event)
-        session = RoomSession(gateway, Mock(), 'http://server', inbox)
+        session = RoomSession(gateway, inbox)
         self.addCleanup(session.close)
-        session._record = IdentityRecord('0', room_id)
+        session._record = RoomMembership('0', room_id)
         self.assertIsNone(session.poll_event())
         session._members_pending.result(timeout=5)
         # 返房之前另一份成员快照仍在排队，保留它前后的设置通知。
@@ -91,9 +91,9 @@ class ReadySessionTests(unittest.TestCase):
     def test_finished_match_snapshot_cannot_restore_previous_owner(self):
         inbox = EventInbox()
         gateway = Mock()
-        session = RoomSession(gateway, Mock(), 'http://server', inbox)
+        session = RoomSession(gateway, inbox)
         self.addCleanup(session.close)
-        session._record = IdentityRecord('pl_me', 'rm_test')
+        session._record = RoomMembership('pl_me', 'rm_test')
         session._is_owner = True
         previous = {'roomId': 'rm_test', 'ownerPlayerId': 'pl_other', 'start': {'startId': 'finished'},
                     'members': [{'playerId': 'pl_me'}, {'playerId': 'pl_other'}]}
@@ -118,9 +118,9 @@ class ReadySessionTests(unittest.TestCase):
 
     def test_ready_cancel_deliver_confirmed_snapshot_once(self):
         gateway = Mock()
-        session = RoomSession(gateway, Mock(), 'http://server')
+        session = RoomSession(gateway)
         self.addCleanup(session._executor.shutdown)
-        session._record = IdentityRecord('pl_me', 'rm_test')
+        session._record = RoomMembership('pl_me', 'rm_test')
         for ready in (True, False):
             snapshot = {'roomId': 'rm_test', 'members': [
                 {'playerId': 'pl_me', 'readyState': ready}]}

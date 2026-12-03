@@ -56,13 +56,12 @@ class OnlineSessionTests(unittest.TestCase):
     def test_login_preserves_order_and_close_keeps_connection_until_room_cleanup(self):
         calls = []
         gateway, store, rooms, realtime = Mock(), Mock(), Mock(), Mock()
-        store.load.side_effect = lambda server: calls.append('load') or IdentityRecord('pl_saved', '10')
+        store.load.side_effect = lambda server: calls.append('load') or IdentityRecord('pl_saved')
         gateway.login.side_effect = lambda *arguments: calls.append('login') or {'playerId': 'pl_saved', 'displayName': '服务端昵称'}
         rooms.bind_identity.side_effect = lambda identity: calls.append('bind')
         store.save.side_effect = lambda *arguments: calls.append('save')
         realtime.start.side_effect = lambda *arguments: calls.append('connect')
-        rooms.restore.side_effect = lambda: calls.append('restore')
-        rooms.close.side_effect = lambda: calls.append('leave')
+        rooms.close.side_effect = lambda: calls.append('close rooms')
         realtime.close.side_effect = lambda: calls.append('disconnect')
         profiles = Mock()
         profiles.load_for_login.side_effect = lambda player_id, display_name: calls.append('profiles')
@@ -77,7 +76,7 @@ class OnlineSessionTests(unittest.TestCase):
         finally:
             session.close()
         profiles.load_for_login.assert_called_once_with('pl_saved', '服务端昵称')
-        self.assertEqual(calls, ['load', 'login', 'bind', 'save', 'profiles', 'connect', 'restore', 'leave', 'disconnect'])
+        self.assertEqual(calls, ['load', 'login', 'save', 'profiles', 'connect', 'bind', 'close rooms', 'disconnect'])
 
     def test_failed_persistence_retains_confirmed_identity_for_explicit_retry(self):
         gateway, store, rooms = Mock(), Mock(), Mock()
@@ -89,7 +88,7 @@ class OnlineSessionTests(unittest.TestCase):
             session.begin_login('玩家')
             session._pending.result(timeout=2)
             self.assertEqual(session.poll_login().error.code, 'LOCAL_IDENTITY_ERROR')
-            rooms.restore.assert_not_called()
+            rooms.bind_identity.assert_not_called()
             session.begin_login('玩家')
             session._pending.result(timeout=2)
             self.assertIsNone(session.poll_login().error)
@@ -109,12 +108,11 @@ class OnlineSessionTests(unittest.TestCase):
 
     def test_room_receives_identity_but_does_not_load_it_or_control_connection(self):
         gateway, store, inbox = Mock(), Mock(), EventInbox()
-        rooms = RoomSession(gateway, store, 'http://localhost', inbox)
+        rooms = RoomSession(gateway, inbox)
         try:
-            rooms.bind_identity(IdentityRecord('pl_self', '10'))
+            rooms.bind_identity(IdentityRecord('pl_self'))
             self.assertIsNone(rooms.confirmed_room_id())
-            rooms.restore()
-            gateway.leave.assert_called_once_with('pl_self', '10')
+            gateway.leave.assert_not_called()
             self.assertIsNone(rooms.confirmed_room_id())
             with self.assertRaises(ValueError):
                 rooms.begin('login', '玩家')
@@ -221,7 +219,7 @@ class OnlineSessionTests(unittest.TestCase):
             self.assertIsNone(inventory.initial_snapshot)
             self.assertEqual(process.read(state + LOGIN, 4), bytes(4))
             connected.assert_not_called()
-            rooms.restore.assert_not_called()
+            rooms.bind_identity.assert_not_called()
             notify.assert_called_once()
             gateway.inventory.assert_called_once_with('pl_cold')
         finally:

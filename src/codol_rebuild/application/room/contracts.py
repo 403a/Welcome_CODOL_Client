@@ -5,11 +5,10 @@ from collections.abc import Callable
 from typing import Protocol
 import re
 from codol_rebuild.application.realtime.contracts import EventSource
-from codol_rebuild.application.session.contracts import IdentityRecord
 
 
 def valid_room_id(value) -> bool:
-    """接受非零 63 位数字房间号及旧 rm_ 记录，兼容未完成的恢复操作。"""
+    """接受非零 63 位数字房间号及旧版 rm_ 标识。"""
     return isinstance(value, str) and (
         re.fullmatch(r'rm_[A-Za-z0-9_-]{1,96}', value) is not None
         or (re.fullmatch(r'[1-9][0-9]{0,18}', value) is not None
@@ -24,11 +23,13 @@ class Completion:
     error: OnlineError | None = None
 
 
-class RoomStateStore(Protocol):
-    """只持久化房间恢复记录；不提供身份加载或登录能力。"""
-    def save(self, server: str, record: IdentityRecord) -> None:
-        """保存同一确认身份下的房间状态，沿用原身份文件格式。"""
-        ...
+@dataclass(frozen=True)
+class RoomMembership:
+    """仅在本次联机会话内记录房间归属和待确认操作。"""
+    player_id: str
+    room_id: str | None = None
+    uncertain_create: bool = False
+    uncertain_join: bool = False
 
 
 class RoomEventInbox(EventSource, Protocol):

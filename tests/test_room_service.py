@@ -140,12 +140,12 @@ class RoomTests(unittest.TestCase):
         result = self.result('join', room_id='rm_target', password='secret')
         self.assertEqual(result.data, data)
         self.gateway.join.assert_called_once_with('pl_test', 'rm_target', '测试玩家', 'secret')
-        self.assertEqual(self.store.load('http://localhost:8080').room_id, 'rm_target')
+        self.assertEqual(self.session.confirmed_room_id(), 'rm_target')
         self.assertEqual(self.result('settings', settings={'mode': 'td'}).error.code, 'FORBIDDEN')
         self.assertEqual(self.result('join', room_id='rm_other').error.code, 'ALREADY_IN_OTHER_ROOM')
         self.gateway.join.assert_called_once()
         self.assertIsNone(self.result('leave').error)
-        self.assertIsNone(self.store.load('http://localhost:8080').room_id)
+        self.assertIsNone(self.session.confirmed_room_id())
 
     def test_join_failure_restores_record_without_retry(self):
         self.result('login')
@@ -154,7 +154,7 @@ class RoomTests(unittest.TestCase):
             with self.subTest(error_code=error_code):
                 self.gateway.join = Mock(side_effect=OnlineError(error_code, '加入被拒绝'))
                 self.assertEqual(self.result('join', room_id='rm_target').error.code, error_code)
-                restored_record = self.store.load('http://localhost:8080')
+                restored_record = self.session._record
                 self.assertIsNone(restored_record.room_id)
                 self.assertFalse(restored_record.uncertain_join)
                 self.gateway.join.assert_called_once()
@@ -171,14 +171,14 @@ class RoomTests(unittest.TestCase):
         self.result('leave')
         self.gateway.room_detail.return_value = {'roomId': 'rm_target', 'members': []}
         self.assertTrue(self.result('join', room_id='rm_target').error.uncertain)
-        self.assertEqual(self.store.load('http://localhost:8080').room_id, 'rm_target')
-        self.assertTrue(self.store.load('http://localhost:8080').uncertain_join)
+        self.assertIsNone(self.session.confirmed_room_id())
+        self.assertTrue(self.session._record.uncertain_join)
         self.assertEqual(self.result('leave').error.code, 'RECOVERY_PENDING')
         # 服务端最终可见成员后才确认离房，避免先离房后迟到加入形成幽灵成员。
         self.gateway.room_detail.return_value = {'roomId': 'rm_target', 'members': [{'playerId': 'pl_test'}]}
-        self.online.close()
+        self.assertIsNone(self.result('leave').error)
         self.assertIn(('leave', 'rm_target'), self.gateway.calls)
-        self.assertIsNone(self.store.load('http://localhost:8080').room_id)
+        self.assertIsNone(self.session.confirmed_room_id())
 
     def wait_list(self):
         """仅等待独立测试工作线程，不接触游戏或外部服务器。"""
@@ -251,7 +251,7 @@ class RoomTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.store = JsonIdentityStore(Path(self.directory.name)/'identity.json')
         self.gateway = Gateway()
-        self.session = RoomSession(self.gateway, self.store, 'http://localhost:8080')
+        self.session = RoomSession(self.gateway)
         self.online = OnlineSession(self.gateway, self.store, 'http://localhost:8080', 'fp-test', self.session)
         self.addCleanup(self.close)
 
@@ -288,19 +288,30 @@ class RoomTests(unittest.TestCase):
             time.sleep(.005)
         self.fail('后台用例没有完成')
 
+    def test_disconnected_member_cannot_send_room_commands_or_retry_leave_on_exit(self):
+        self.assertIsNone(self.result('login').error)
+        self.assertIsNone(self.result('create').error)
+        self.session.disconnect()
+        self.assertIsNone(self.session.confirmed_room_id())
+        self.assertFalse(self.session.begin('create', '测试玩家', room_name='断线建房'))
+        self.assertFalse(self.session.begin('leave', '测试玩家'))
+        self.online.close()
+        self.assertEqual([request[0] for request in self.gateway.calls], ['login', 'create'])
+
     def test_login_create_leave_create_and_relogin_identity(self):
         self.assertIsNone(self.result('login').error)
         first = self.result('create', max_players=6, password='口令')
         self.assertIsNone(first.error)
         self.assertEqual(first.data['roomName'], '固定房间名')
-        self.assertEqual(self.store.load('http://localhost:8080').room_id, first.data['roomId'])
+        self.assertEqual(self.session.confirmed_room_id(), first.data['roomId'])
         self.assertIsNone(self.result('leave').error)
-        self.assertIsNone(self.store.load('http://localhost:8080').room_id)
+        self.assertIsNone(self.session.confirmed_room_id())
         second = self.result('create')
         self.assertNotEqual(first.data['roomId'], second.data['roomId'])
         self.online.close()
-        self.assertEqual(self.gateway.rooms, {})
-        self.session = RoomSession(self.gateway, self.store, 'http://localhost:8080')
+        self.assertIn(second.data['roomId'], self.gateway.rooms)
+        self.assertEqual(self.gateway.calls[-1][0], 'create')
+        self.session = RoomSession(self.gateway)
         self.online = OnlineSession(self.gateway, self.store, 'http://localhost:8080', 'fp-test', self.session)
         self.assertEqual(self.result('login').data['playerId'], 'pl_test')
         self.assertEqual(self.gateway.calls[-1], ('login', 'pl_test', '测试玩家'))
@@ -318,7 +329,7 @@ class RoomTests(unittest.TestCase):
         self.assertIsNone(self.result('login').error)
         self.gateway.fail_create = True
         self.assertTrue(self.result('create').error.uncertain)
-        self.assertTrue(self.store.load('http://localhost:8080').uncertain_create)
+        self.assertTrue(self.session._record.uncertain_create)
         self.assertIsNone(self.result('create').error)
         actions = [call[0] for call in self.gateway.calls]
         self.assertEqual(actions, ['login', 'create', 'list', 'leave', 'create'])
@@ -329,7 +340,7 @@ class RoomTests(unittest.TestCase):
         created = self.result('create')
         self.gateway.fail_leave = True
         self.assertIsNotNone(self.result('leave').error)
-        self.assertEqual(self.store.load('http://localhost:8080').room_id, created.data['roomId'])
+        self.assertEqual(self.session.confirmed_room_id(), created.data['roomId'])
         self.gateway.fail_leave = False
         self.assertIsNone(self.result('leave').error)
 
@@ -346,12 +357,15 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(self.gateway.calls, [])
         self.assertEqual(self.store.path.read_text(encoding='utf-8'), '{broken')
 
-    def test_identity_shared_but_room_scoped_by_server(self):
-        record = IdentityRecord('pl_one', 'rm_current', uncertain_join=True)
+    def test_old_room_recovery_is_ignored_on_login(self):
+        record = IdentityRecord('pl_one')
+        self.store.path.with_suffix('.json.rooms.json').write_text('invalid legacy room file')
         self.store.save('http://one', record)
         self.assertEqual(self.store.load('http://one'), record)
         self.assertEqual(self.store.load('http://two'), IdentityRecord('pl_one'))
         self.assertEqual(json.loads(self.store.path.read_text()), {'player_id': 'pl_one'})
+        self.assertIsNone(self.result('login').error)
+        self.assertEqual(self.gateway.calls, [('login', 'pl_one', '测试玩家')])
 
     def test_old_identity_file_is_ignored(self):
         old_path = self.store.path.with_name('server-identities.json')

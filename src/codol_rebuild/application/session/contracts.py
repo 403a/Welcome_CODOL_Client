@@ -6,11 +6,8 @@ from codol_rebuild.application.errors import OnlineError
 
 @dataclass(frozen=True)
 class IdentityRecord:
-    """本机玩家身份及当前服务器的待恢复房间；不保存硬件原始信息或密码。"""
+    """本机保存的玩家身份。"""
     player_id: str
-    room_id: str | None = None
-    uncertain_create: bool = False
-    uncertain_join: bool = False
 
 
 class IdentityStore(Protocol):
@@ -20,7 +17,7 @@ class IdentityStore(Protocol):
         ...
 
     def save(self, server: str, record: IdentityRecord) -> None:
-        """保存已确认身份及房间恢复标记。"""
+        """保存已确认的玩家身份。"""
         ...
 
 
@@ -39,13 +36,13 @@ class LoginGateway(Protocol):
 
 
 class RoomLifecycle(Protocol):
-    """会话通过公开入口交接身份并等待房间恢复、关闭完成。"""
+    """会话通过公开入口交接身份并管理房间工作线程。"""
     def bind_identity(self, identity: IdentityRecord) -> None:
-        """在房间工作线程接收确认身份与原有恢复记录。"""
+        """在房间工作线程接收本次登录确认的玩家身份。"""
         ...
 
-    def restore(self) -> None:
-        """等待清理上次未正常退出的房间；仅供后台启动流程调用。"""
+    def disconnect(self) -> None:
+        """使断开连接的房间会话立即失效，停止接受操作。"""
         ...
 
     def close(self) -> None:
