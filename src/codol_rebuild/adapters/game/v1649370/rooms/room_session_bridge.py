@@ -614,9 +614,7 @@ class RoomSessionBridge:
         ready_changes = []
         owner_index = next(i for i, m in enumerate(members) if m['playerId'] == data['ownerPlayerId'])
         self.is_owner = data['ownerPlayerId'] == self.player_id
-        # 原生 session 的成员摘要为 0x60 字节；房间 UI 的成员记录为 0x1D0 字节。
-        if not updating_members:
-            checked_write(self.process, session+0x10, bytes(0x30+len(members)*0x60))
+        # 会话成员槽已由原生构造，只写快照字段，保留退出析构时使用的对象指针。
         checked_write(self.process, session+0x18, struct.pack('<I', len(members)))
         checked_write(self.process, session+0x20, ids[owner_index])
         checked_write(self.process, room+0x338, ids[owner_index])

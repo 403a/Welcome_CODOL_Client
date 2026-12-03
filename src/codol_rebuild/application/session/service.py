@@ -5,7 +5,7 @@ from codol_rebuild.application.errors import OnlineError
 from codol_rebuild.application.session.contracts import (
     IdentityRecord, IdentityStore, LoginGateway, LoginCompletion, RoomLifecycle,
 )
-from codol_rebuild.application.realtime.contracts import RealtimeConnection
+from codol_rebuild.application.realtime.contracts import RealtimeConnection, RealtimeStatus
 
 
 class OnlineSession:
@@ -26,6 +26,7 @@ class OnlineSession:
         self._player_id = None
         self._pending = None
         self._closed = False
+        self._awaiting_disconnect = False
 
     def begin_login(self, username: str) -> bool:
         """只提交一次登录；失败不自动重试，调用方可显式再次发起。"""
@@ -41,9 +42,20 @@ class OnlineSession:
         completed = self._pending
         self._pending = None
         try:
-            return completed.result()
+            result = completed.result()
+            self._awaiting_disconnect = result.error is None
+            return result
         except Exception as error:
             return LoginCompletion(error=OnlineError('LOGIN_FAILED', str(error) or '登录失败'))
+
+    def poll_disconnect(self) -> bool:
+        """已登录会话只报告一次意外断线，正常退出和首次握手失败各走原流程。"""
+        if self._closed or not self._awaiting_disconnect or self._realtime is None:
+            return False
+        if self._realtime.status() not in (RealtimeStatus.DISCONNECTED, RealtimeStatus.INVALIDATED):
+            return False
+        self._awaiting_disconnect = False
+        return True
 
     def _login(self, username):
         try:

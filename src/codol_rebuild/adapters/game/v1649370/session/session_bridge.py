@@ -80,6 +80,8 @@ class GameSessionBridge:
 
     def service_realtime(self):
         """由宿主循环独立分派事件，在游戏继续运行时填写适配器的接收槽。"""
+        if self.online_bridge is not None:
+            self.online_bridge.poll_disconnect()
         if self.realtime_dispatcher is not None:
             self.realtime_dispatcher.poll()
         if self.chat_bridge is not None:
@@ -389,7 +391,8 @@ class GameSessionBridge:
             raise ValueError('聊天共用 UI 帧调用边不匹配')
         frame_entry = self.process.allocate(4096)
         frame_counter = self.process.allocate(4)
-        instructions = build_message_tick(frame_entry, frame_counter, profile_ready, message_polls)
+        instructions = build_message_tick(frame_entry, frame_counter, profile_ready, message_polls,
+                                          self.multiplayer.notifications.login_error_arguments)
         checked_write(self.process, frame_counter, bytes(4))
         checked_write(self.process, frame_entry, instructions)
         self.process.executable(frame_entry, 4096)

@@ -62,3 +62,7 @@ class SessionPort(Protocol):
     def poll_login(self) -> LoginCompletion | None:
         """非阻塞消费一次登录结果。"""
         ...
+
+    def poll_disconnect(self) -> bool:
+        """消费一次已登录会话的意外断线结果。"""
+        ...

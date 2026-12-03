@@ -1,4 +1,4 @@
-"""玩家实时通道：后台接收、协议保活与有上限退避重连，不处理游戏界面事件。"""
+"""玩家实时通道：后台接收、协议保活与断线报告，不处理游戏界面事件。"""
 from codol_rebuild.application.errors import OnlineError
 import logging
 import json
@@ -6,7 +6,7 @@ import queue
 import threading
 from urllib.parse import urlencode
 
-from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidHandshake
 from websockets.sync.client import connect
 
 from codol_rebuild.application.realtime.contracts import RealtimeStatus
@@ -44,7 +44,7 @@ class WebSocketConnection:
                 pass
 
     def _activate_sender(self):
-        """每次握手创建独立队列，重连不继承旧连接的未发送内容。"""
+        """每次握手创建独立的发送队列。"""
         with self._send_lock:
             self._outgoing = queue.Queue(maxsize=256)
             return self._outgoing
@@ -57,7 +57,7 @@ class WebSocketConnection:
             return None
 
     def status(self) -> RealtimeStatus:
-        """返回连接状态；身份被拒为 INVALIDATED，主动关闭后为 CLOSED。"""
+        """返回连接状态；意外断线、身份失效及主动关闭分别记录。"""
         return self._status
 
     def _connect(self, player_id, machine_code):
@@ -68,8 +68,8 @@ class WebSocketConnection:
                        max_queue=16, proxy=None)
 
     def start(self, player_id: str, fingerprint: str) -> None:
-        """首次握手携带登录机器码；玩家与机器码不变时复用连接及重连任务。"""
-        if self._stop.is_set():
+        """首次握手携带登录机器码；玩家与机器码不变时复用当前连接。"""
+        if self._stop.is_set() or self._status is RealtimeStatus.DISCONNECTED:
             raise OnlineError('WS_CLOSED', '实时通道已关闭')
         if self._thread is not None:
             if self._player_id != player_id or self._machine_code != fingerprint:
@@ -89,79 +89,58 @@ class WebSocketConnection:
 
     def _invalidate(self):
         """身份被服务端拒绝：清理线程痕迹使重启能真正重建，不触发重新登录。"""
-        LOGGER.warning('实时连接身份被拒绝，停止重连')
+        LOGGER.warning('实时连接身份被拒绝，结束实时连接')
         self._thread = None
         self._player_id = None
         self._machine_code = None
         self._status = RealtimeStatus.INVALIDATED
 
     def _run(self, connection, outgoing):
-        delay = 1
-        while not self._stop.is_set():
-            try:
-                # 只解码并交接消息，不在网络线程访问游戏对象。
-                while not self._stop.is_set():
-                    for message_index in range(outgoing.qsize()):
-                        connection.send(outgoing.get_nowait())
-                    try:
-                        message = json.loads(connection.recv(timeout=.25))
-                    except TimeoutError:
-                        continue
-                    delay = 1
-                    if message.get('type') == 'room_countdown_updated':
-                        payload = message.get('payload')
-                        seconds = payload.get('seconds') if isinstance(payload, dict) else None
-                        if (not isinstance(payload, dict) or not isinstance(payload.get('roomId'), str)
-                                or type(seconds) not in (int, float)
-                                or not (seconds == -1 or 0 <= seconds <= 3.4028234663852886e38)):
-                            LOGGER.warning('拒绝格式无效的倒计时广播')
-                            continue
-                    if message.get('type') == 'room_members_updated':
-                        try:
-                            payload = message['payload']
-                            validate_room_snapshot(payload, payload['roomId'])
-                            if any('profile' not in member for member in payload['members']):
-                                raise ValueError('成员推送缺少档案字段')
-                            reset_players = payload.get('resetReadyPlayerIds', [])
-                            if not isinstance(reset_players, list) or not all(
-                                    isinstance(player_id, str) for player_id in reset_players):
-                                raise ValueError('准备重置名单格式无效')
-                        except (KeyError, TypeError, ValueError):
-                            LOGGER.warning('拒绝格式无效的成员快照')
-                            continue
-                    self._enqueue_event(message)
-            except ConnectionClosed as error:
-                if error.rcvd is not None and error.rcvd.code == 4401:
-                    self._invalidate()
-                    return
-                if not self._stop.is_set():
-                    self._status = RealtimeStatus.RECONNECTING
-            finally:
-                with self._send_lock:
-                    if self._outgoing is outgoing:
-                        self._outgoing = None
-                connection.close()
-            while not self._stop.wait(delay):
+        try:
+            # 只解码并交接消息，不在网络线程访问游戏对象。
+            while not self._stop.is_set():
+                for message_index in range(outgoing.qsize()):
+                    connection.send(outgoing.get_nowait())
                 try:
-                    connection = self._connect(self._player_id, self._machine_code)
-                    outgoing = self._activate_sender()
-                    self._status = RealtimeStatus.CONNECTED
-                    self._enqueue_event({'type': 'realtime_reconnected', 'payload': {}})
-                    break
-                except InvalidStatus as error:
-                    if error.response.status_code in (401, 403):
-                        self._invalidate()
-                        return
-                except (OSError, TimeoutError, InvalidHandshake):
-                    pass
-                delay = min(delay * 2, 30)
-            else:
-                return
-        # close 可能发生在握手期间；成功握手后也必须释放连接。
-        connection.close()
+                    message = json.loads(connection.recv(timeout=.25))
+                except TimeoutError:
+                    continue
+                if message.get('type') == 'room_countdown_updated':
+                    payload = message.get('payload')
+                    seconds = payload.get('seconds') if isinstance(payload, dict) else None
+                    if (not isinstance(payload, dict) or not isinstance(payload.get('roomId'), str)
+                            or type(seconds) not in (int, float)
+                            or not (seconds == -1 or 0 <= seconds <= 3.4028234663852886e38)):
+                        LOGGER.warning('拒绝格式无效的倒计时广播')
+                        continue
+                if message.get('type') == 'room_members_updated':
+                    try:
+                        payload = message['payload']
+                        validate_room_snapshot(payload, payload['roomId'])
+                        if any('profile' not in member for member in payload['members']):
+                            raise ValueError('成员推送缺少档案字段')
+                        reset_players = payload.get('resetReadyPlayerIds', [])
+                        if not isinstance(reset_players, list) or not all(
+                                isinstance(player_id, str) for player_id in reset_players):
+                            raise ValueError('准备重置名单格式无效')
+                    except (KeyError, TypeError, ValueError):
+                        LOGGER.warning('拒绝格式无效的成员快照')
+                        continue
+                self._enqueue_event(message)
+        except (ConnectionClosed, OSError) as error:
+            if not self._stop.is_set():
+                if isinstance(error, ConnectionClosed) and error.rcvd is not None and error.rcvd.code == 4401:
+                    self._invalidate()
+                else:
+                    self._status = RealtimeStatus.DISCONNECTED
+        finally:
+            with self._send_lock:
+                if self._outgoing is outgoing:
+                    self._outgoing = None
+            connection.close()
 
     def _enqueue_event(self, message: dict) -> None:
-        """有界交接消息及连接恢复事实；业务恢复由应用层决定。"""
+        """有界交接已解码的下行消息。"""
         while not self._stop.is_set():
             try:
                 self._events.put(message, timeout=.25)
@@ -170,8 +149,8 @@ class WebSocketConnection:
                 continue
 
     def close(self) -> None:
-        """中止退避等待，等待有限超时的握手或接收结束并关闭连接。"""
+        """停止收发并等待后台线程关闭连接。"""
         self._stop.set()
-        self._status = RealtimeStatus.CLOSED
         if self._thread is not None:
             self._thread.join()
+        self._status = RealtimeStatus.CLOSED

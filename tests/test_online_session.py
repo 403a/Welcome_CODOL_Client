@@ -246,6 +246,7 @@ class OnlineSessionTests(unittest.TestCase):
         process.context.assert_not_called()
         bridge.checkpoint.assert_not_called()
         self.assertTrue(bridge.handle_exception(Mock(tid=1), 2147483651, 0x2000, {}))
+        bridge.online_bridge.poll_disconnect.assert_called_once_with()
         bridge.online_bridge.poll.assert_not_called()
         bridge.realtime_dispatcher.poll.assert_called_once()
         bridge.checkpoint.assert_called_once_with()
@@ -259,6 +260,7 @@ class OnlineSessionTests(unittest.TestCase):
         bridge.session_traps = {0x2000: 'session_poll'}
         bridge.chat_bridge = bridge.broadcast_bridge = None
         bridge.login_trap = None
+        bridge.online_bridge = None
         bridge.realtime_dispatcher = Mock()
         bridge.log = {}
         bridge.multiplayer = Mock()
